@@ -6,8 +6,8 @@
 <meta name="theme-color" content="#f2f2f5">
 <link rel="manifest" id="appManifest">
 <title>Airs</title>
-<link rel="icon" type="image/png" href="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/VOGKbMZmjoeKxextK2cc9EylnTd">
-<link rel="apple-touch-icon" href="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/VOGKbMZmjoeKxextK2cc9EylnTd">
+<link rel="icon" type="image/png" href="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/TQj4bZijQo2ct9x5P6vcJG42nSe">
+<link rel="apple-touch-icon" href="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/JGoxbkRnbozimTx3vPicBaEJnRb">
 <meta name="apple-mobile-web-app-title" content="Airs">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
@@ -1639,9 +1639,16 @@ input[type="color"]::-moz-color-swatch{border:0;border-radius:9px;}
           <div class="ab-p">1. 本页面为个人自用的情感陪伴与聊天模拟工具，仅用于记录与自娱，不具备真实社交、通信或医疗功能。</div>
           <div class="ab-p">2. 所有数据（消息、字卡、论坛、设置、贴纸）只保存在本机浏览器的 localStorage 与 IndexedDB 中，不上传任何服务器。清除浏览器数据、更换浏览器或卸载后重新添加，都会导致内容丢失，请定期在「数据 → 导出 JSON」备份。</div>
           <div class="ab-p">3. 图标素材来源于网络，侵删；未用于任何商业用途。</div>
-          <div class="ab-p">4. 页面中的「梦角」及相关内容均为虚构设定，与现实人物、事件无关。</div>
-          <div class="ab-p">5. 本站不面向未成年人：未满 18 周岁的用户请勿使用，如已开始使用请立即停止并清除本站数据。</div>
-          <div class="ab-p">6. 使用过程中若出现任何不适，请及时停止使用；由此产生的一切后果由使用者自行承担，本网站概不负责。</div>
+          <div class="ab-p">4. 本站不面向未成年人：未满 18 周岁的用户请勿使用，如已开始使用请立即停止并清除本站数据。</div>
+          <div class="ab-p">5. 使用过程中若出现任何不适，请及时停止使用；由此产生的一切后果由使用者自行承担，本网站概不负责。</div>
+        </div>
+
+        <div class="sec">灵感来源</div>
+        <div class="group">
+          <div class="ab-p">1.基础代码和基本功能使用的是@Milk（小红书2777299956）老师的指令</div>
+          <div class="ab-p">2.“查岗”借鉴的是@卿卿（小红书26138668810） 的对方要求报备功能，弹窗样式是我自己做的仿ios26</div>
+          <div class="ab-p">3.“学我说话”借鉴的是@星叩（小红书4752873501）的拾取字卡功能，但我没让对方添加到字卡</div>
+          <div class="ab-p">4.“论坛”app的进入弹窗和“我”的编辑个人资料页面是纯模仿Discord</div>
         </div>
 
         <div class="sec">致谢</div>
@@ -2084,6 +2091,17 @@ input[type="color"]::-moz-color-swatch{border:0;border-radius:9px;}
         <div style="width:44px"></div>
       </div>
       <div class="body">
+        <div class="sec">存储</div>
+        <div class="group">
+          <div class="row"><div class="lb">持久化存储<span style="color:var(--sub);font-size:11.5px;margin-left:6px" id="stPersist">检测中…</span></div><button class="btn ghost" id="stPersistBtn" style="padding:8px 14px;font-size:12px">开启</button></div>
+          <div class="row"><div class="lb">已用空间<span style="color:var(--sub);font-size:11.5px;margin-left:6px" id="stUsage">—</span></div></div>
+          <div class="row"><div class="lb">自动备份<span style="color:var(--sub);font-size:11.5px;margin-left:6px" id="stSnap">—</span></div><button class="btn ghost" id="stSnapNow" style="padding:8px 14px;font-size:12px">立即</button></div>
+          <div class="row"><div class="lb">从自动备份恢复</div><button class="btn ghost" id="stSnapList" style="padding:8px 14px;font-size:12px">选择</button></div>
+        </div>
+        <div style="padding:2px 16px 14px;font-size:11.5px;color:var(--sub);line-height:1.8">
+          数据同时写在浏览器本地存储与本地数据库两处，并会申请系统「持久化」，长期不用也不会被自动清掉。添加到主屏后若打开是空白（部分手机的桌面版与浏览器不共用存储）：先在浏览器版「导出 JSON」，再回桌面版「导入 JSON」即可。
+        </div>
+
         <div class="sec">整站</div>
         <div class="group">
           <div class="row"><div class="lb">导出 JSON</div><button class="btn ghost" id="expAll" style="padding:8px 14px;font-size:12px">导出</button></div>
@@ -2192,6 +2210,8 @@ const clone=o=>JSON.parse(JSON.stringify(o));
 const clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
 
 const KEY='xinxia_v1', BAK='xinxia_v1_bak', CORRUPT='xinxia_v1_corrupt';
+/* 持久化：localStorage 保存时间戳 + IndexedDB 整包副本 + 自动备份环 */
+const TS_KEY='xinxia_v1_at', DB_KEY='state';
 
 const DAILY_ADD=['你的事就是我的事','我哪也不去','别皱眉','你一句话的事','累了就靠着我','谁欺负你了？我去找Ta','你信我就够了','我永远站在你这边','别担心','今天吃饭了吗？','别熬夜，对身体不好','饿不饿？我给你做点吃的','看你这样，昨晚又没睡好吧？','下雨了，带伞了吗？','手怎么这么凉？我给你暖暖','你好像瘦了，得多吃点','累了就别硬撑，歇会儿','今天过得怎么样？','不舒服就说','想吃什么？','你睡着的样子还挺乖的','别总是照顾别人','你心情不好？跟我说说','好好吃饭','我在呀宝宝','是我！','是我','可以给我加字卡了',
 '在干嘛','有点乱','看引用内容','亲亲','我适应一下','知道了','不知道','看不清','系统发的','想你了','不要只是说说','我的妻子','心甘情愿','只理我','专心些','连上了','很好'];
@@ -2298,18 +2318,21 @@ const DEFS={
   echoAskDone:false
 };
 
+/* 本次启动有没有落到「初始数据」——用来判断 localStorage 是不是被清过（主屏独立存储） */
+let _bootFromEmpty=false;
+function seedFallback(rawIn){ if(!rawIn) _bootFromEmpty=true; return seed(); }
 let S=load();
-function load(){
+function load(rawIn){
   try{
-    let raw=localStorage.getItem(KEY);
+    let raw=rawIn||localStorage.getItem(KEY);
     if(!raw){ try{ raw=localStorage.getItem(BAK); }catch(_){ } }
-    if(!raw) return seed();
+    if(!raw) return seedFallback(rawIn);
     let d;
     try{ d=JSON.parse(raw); }
     catch(eBad){
       try{ localStorage.setItem(CORRUPT,raw); }catch(_){ }
       try{ d=JSON.parse(localStorage.getItem(BAK)); }catch(_){ d=null; }
-      if(!d) return seed();
+      if(!d) return seedFallback(rawIn);
     }
     const o={
       version:1,
@@ -2401,7 +2424,7 @@ function load(){
       if(add.length) setTimeout(save,0);
     }
     return o;
-  }catch(e){ return seed(); }
+  }catch(e){ return seedFallback(rawIn); }
 }
 function seed(){
   const s=clone(DEFS);
@@ -2414,16 +2437,26 @@ function seed(){
   s.since=Date.now()-(1314-1)*86400000;
   return s;
 }
-let _saveTimer=null, _savePending=false;
+let _saveTimer=null, _savePending=false, _quotaWarn=false, _storageReady=false;
+function storeJSON(){ try{ return JSON.stringify(S); }catch(e){ return ''; } }
 function saveNow(){
-  _saveTimer=null; _savePending=false;
+  _saveTimer=null;
+  /* 启动对账还没做完：先憋着，免得把「初始数据」盖掉真正的备份 */
+  if(!_storageReady){ _savePending=true; return; }
+  _savePending=false;
+  const json=storeJSON(), ts=Date.now();
   try{
     const prev=localStorage.getItem(KEY);
     if(prev&&prev.length>200&&prev.length<1800000){ try{ localStorage.setItem(BAK,prev); }catch(_){ } }
-    localStorage.setItem(KEY,JSON.stringify(S));
+    localStorage.setItem(KEY,json);
+    _quotaWarn=false;
   }catch(e){
-    toast('存储空间不足，请精简图片或字卡');
+    /* 本地存储满了：整包改存数据库，页面照常可用 */
+    if(!_quotaWarn){ _quotaWarn=true; setTimeout(()=>toast('本地存储已满：数据已改存到本地数据库'),60); }
   }
+  /* 时间戳单独写：主键写失败时也要留下「最后保存时间」，重启对账才判得准新旧 */
+  try{ localStorage.setItem(TS_KEY,String(ts)); }catch(_){ }
+  storeToDb(json,ts);
 }
 /* 高频改动合并成一次写入，避免每次点按都整包序列化 */
 function save(){
@@ -2431,8 +2464,217 @@ function save(){
   if(_saveTimer) return;
   _saveTimer=setTimeout(saveNow,220);
 }
-window.addEventListener('beforeunload',()=>{ if(_savePending) saveNow(); });
-document.addEventListener('visibilitychange',()=>{ if(document.hidden&&_savePending) saveNow(); });
+window.addEventListener('beforeunload',()=>{ if(_savePending) saveNow(); flushDb(); });
+window.addEventListener('pagehide',()=>{ if(_savePending) saveNow(); flushDb(); });
+window.addEventListener('pageshow',()=>{ if(_savePending) saveNow(); });
+document.addEventListener('freeze',()=>{ if(_savePending) saveNow(); flushDb(); });
+document.addEventListener('visibilitychange',()=>{ if(document.hidden){ if(_savePending) saveNow(); flushDb(); } });
+
+/* ============ 持久化存储 ============
+   双写：localStorage（同步、快）+ IndexedDB（容量大、不易被清）。
+   启动时按时间戳与内容量对账，谁新、谁有内容就用谁，避免「加到主屏后一片空白」。 */
+let _dbTimer=null, _dbQueue=null;
+function storeToDb(json,ts){
+  if(!json) return;
+  _dbQueue={json,ts};
+  if(_dbTimer) return;
+  _dbTimer=setTimeout(()=>{ _dbTimer=null; flushDb(); },800);
+  snapshotMaybe(json,ts);
+}
+function flushDb(){
+  const q=_dbQueue; _dbQueue=null;
+  if(!q) return;
+  try{ idb.setKV(DB_KEY,q); }catch(e){}
+}
+/* 自动备份环：10 分钟一份，最多留 6 份 */
+const SNAP_MAX=6, SNAP_GAP=600000;
+let _snapAt=0, _snapBusy=false;
+function snapshotMaybe(json,ts){
+  if(_snapBusy || ts-_snapAt<SNAP_GAP) return;
+  _snapAt=ts; _snapBusy=true;
+  (async()=>{
+    try{
+      await idb.snapPut({ts,size:json.length,json});
+      const all=await idb.snapList();
+      for(const s of all.slice(SNAP_MAX)) await idb.snapDel(s.ts);
+    }catch(e){}
+    finally{ _snapBusy=false; }
+  })();
+}
+function richOf(d){
+  if(!d) return 0;
+  return ((d.messages||[]).length*3)+((d.cards||[]).length)+((d.leno||[]).length*2)+
+         (((d.forum&&d.forum.posts)||[]).length*2)+(d.echoStat?1:0);
+}
+function looksUntouched(d){
+  if(!d) return true;
+  return !(d.messages||[]).length && !(d.leno||[]).length &&
+         !(((d.forum&&d.forum.posts)||[]).length) && !d.echoStat;
+}
+function activityOf(d){
+  if(!d) return 0;
+  return ((d.messages||[]).length)+((d.leno||[]).length)+
+         (((d.forum&&d.forum.posts)||[]).length)+(d.echoStat?1:0);
+}
+let _seedCards=null;
+function seedCardSet(){
+  if(!_seedCards){
+    try{ _seedCards=new Set(seed().cards.map(c=>String(c.text||'').trim())); }catch(e){ _seedCards=new Set(); }
+  }
+  return _seedCards;
+}
+function hasOwnCards(d){
+  if(!d||!Array.isArray(d.cards)) return false;
+  const base=seedCardSet();
+  return d.cards.some(c=>c&&!base.has(String(c.text||'').trim()));
+}
+function hasRealData(d){
+  if(!d) return false;
+  return activityOf(d)>2 || hasOwnCards(d);
+}
+async function latestGoodSnap(){
+  try{
+    const all=await idb.snapList();
+    for(const s of all){
+      let d=null;
+      try{ d=JSON.parse(s.json); }catch(e){ d=null; }
+      if(d&&hasRealData(d)) return s;
+    }
+  }catch(e){}
+  return null;
+}
+async function reconcileStore(){
+  let localRaw='', localTs=0;
+  try{ localRaw=localStorage.getItem(KEY)||''; localTs=Number(localStorage.getItem(TS_KEY)||0)||0; }catch(e){}
+  let rec=null;
+  try{ rec=await idb.getKV(DB_KEY); }catch(e){}
+  if(!rec||!rec.json){
+    /* 本地存储被清空过（主屏独立存储 / 清缓存）：先翻自动备份，有真数据就恢复 */
+    if(_bootFromEmpty){
+      const snap=await latestGoodSnap();
+      if(snap){ adoptState(snap.json,Number(snap.ts)||Date.now(),'已从自动备份恢复数据'); return; }
+    }
+    const json=storeJSON();
+    if(json){ try{ await idb.setKV(DB_KEY,{json,ts:Date.now()}); }catch(e){} }
+    return;
+  }
+  let dbD=null, loD=null;
+  try{ dbD=JSON.parse(rec.json); }catch(e){ dbD=null; }
+  try{ loD=localRaw?JSON.parse(localRaw):null; }catch(e){ loD=null; }
+  if(!dbD) return;
+  const dbTs=Number(rec.ts)||0;
+  if(rec.json===localRaw) return;
+  /* 1. 这次是从空白启动的（清了缓存 / 主屏与浏览器不共用存储），数据库里有真数据就用它 */
+  if(_bootFromEmpty && hasRealData(dbD)){
+    adoptState(rec.json,dbTs,'已从本地数据库恢复数据');
+    return;
+  }
+  /* 1b. 数据库那份也只是空壳：再退一步用自动备份里的真数据 */
+  if(_bootFromEmpty && !hasRealData(dbD)){
+    const snap=await latestGoodSnap();
+    if(snap){ adoptState(snap.json,Number(snap.ts)||Date.now(),'已从自动备份恢复数据'); return; }
+  }
+  /* 2. 数据库那份更新，且有真实内容：以数据库为准 */
+  if(dbTs>localTs+1500 && hasRealData(dbD)){
+    adoptState(rec.json,dbTs,'已同步最新的本地备份');
+    return;
+  }
+  /* 3. 本地这份更新：补写进数据库 */
+  if(localRaw && (localTs>dbTs+1500 || !dbTs)){
+    try{ await idb.setKV(DB_KEY,{json:localRaw,ts:localTs||Date.now()}); }catch(e){}
+  }
+}
+/* 启动流程里的存储收尾：先对账，再允许写盘 */
+async function storageBoot(){
+  try{ await reconcileStore(); }catch(e){}
+  _storageReady=true;
+  if(_savePending){ saveNow(); }
+  else { try{ await idb.setKV(DB_KEY,{json:storeJSON(),ts:Number(localStorage.getItem(TS_KEY)||0)||Date.now()}); }catch(e){} }
+}
+function adoptState(json,ts,msg){
+  let next=null;
+  try{ next=load(json); }catch(e){ next=null; }
+  if(!next) return;
+  S=next;
+  try{ localStorage.setItem(KEY,json); localStorage.setItem(TS_KEY,String(ts||Date.now())); }catch(e){}
+  try{ boot(); renderHome(); renderChips(); renderCards(); }catch(e){}
+  if(msg){ try{ toast(msg); }catch(e){} }
+}
+/* 请求系统持久化，避免长期不用被回收 */
+let persistState='unknown';
+async function askPersist(){
+  if(!(navigator.storage&&navigator.storage.persist)){ persistState='unsupported'; return persistState; }
+  try{
+    const already=await navigator.storage.persisted();
+    if(already){ persistState='granted'; return persistState; }
+    const ok=await navigator.storage.persist();
+    persistState=ok?'granted':'denied';
+  }catch(e){ persistState='denied'; }
+  return persistState;
+}
+/* 有些浏览器要「用户先摸一下页面」才肯给持久化：第一次点按再申请一次 */
+let _persistByGesture=false;
+function persistOnGesture(){
+  if(_persistByGesture) return;
+  _persistByGesture=true;
+  if(persistState==='granted'||persistState==='unsupported') return;
+  askPersist();
+}
+['pointerdown','touchstart','keydown'].forEach(ev=>{
+  window.addEventListener(ev,persistOnGesture,{passive:true});
+});
+function fmtBytes(n){
+  n=Number(n)||0;
+  if(n<1024) return n+' B';
+  if(n<1048576) return (n/1024).toFixed(0)+' KB';
+  if(n<1073741824) return (n/1048576).toFixed(1)+' MB';
+  return (n/1073741824).toFixed(2)+' GB';
+}
+function fmtTime(ts){
+  const d=new Date(Number(ts)||0);
+  const p=x=>String(x).padStart(2,'0');
+  return p(d.getMonth()+1)+'-'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes());
+}
+async function storageUsage(){
+  try{
+    if(navigator.storage&&navigator.storage.estimate){
+      const e=await navigator.storage.estimate();
+      const used=e.usage||0, quota=e.quota||0;
+      return fmtBytes(used)+(quota?(' / '+fmtBytes(quota)):'');
+    }
+  }catch(e){}
+  return '—';
+}
+async function refreshStorageUI(){
+  const p=$('#stPersist'), u=$('#stUsage'), s=$('#stSnap'), b=$('#stPersistBtn');
+  if(!p) return;
+  if(persistState==='unknown'){ await askPersist(); }
+  p.textContent=(persistState==='granted')?'已开启':(persistState==='unsupported'?'不支持':'未开启');
+  if(b) b.style.display=(persistState==='granted'||persistState==='unsupported')?'none':'';
+  if(u){ u.textContent='…'; u.textContent=await storageUsage(); }
+  if(s){
+    let list=[]; try{ list=await idb.snapList(); }catch(e){}
+    s.textContent=list.length?('最近 '+fmtTime(list[0].ts)):'还没有';
+  }
+}
+async function openSnapList(){
+  let list=[]; try{ list=await idb.snapList(); }catch(e){}
+  if(!list.length){ toast('还没有自动备份'); return; }
+  const rows=list.map(s=>`
+    <div class="row"><div class="lb">${fmtTime(s.ts)}<span style="color:var(--sub);font-size:11px;margin-left:6px">${fmtBytes(s.size||0)}</span></div>
+      <button class="btn ghost" data-snap="${s.ts}" style="padding:8px 14px;font-size:12px">恢复</button></div>`).join('');
+  openSheet(`<div class="st">自动备份</div><div class="group">${rows}</div>
+    <div class="sheet-acts"><button class="btn ghost" data-close>取消</button></div>`,()=>{
+    $$('#sheet [data-snap]').forEach(el=>el.addEventListener('click',()=>{
+      const ts=Number(el.dataset.snap);
+      const item=list.find(x=>Number(x.ts)===ts);
+      if(!item) return;
+      confirmSheet('用 '+fmtTime(ts)+' 的备份覆盖当前数据？',()=>{
+        adoptState(item.json,Date.now(),'已从自动备份恢复');
+      },true);
+    }));
+  });
+}
 
 /* 大体积素材（字体）走 IndexedDB，避免撑爆本地存储 */
 let FONT_DATA='';
@@ -2441,10 +2683,18 @@ const idb={
   open(){
     if(this._db) return Promise.resolve(this._db);
     return new Promise((res,rej)=>{
-      const r=indexedDB.open('xinxia_db',1);
-      r.onupgradeneeded=()=>{ try{ r.result.createObjectStore('assets'); }catch(e){} };
+      let r;
+      try{ r=indexedDB.open('xinxia_db',2); }
+      catch(e){ rej(e); return; }
+      r.onupgradeneeded=()=>{
+        const db=r.result;
+        try{ if(!db.objectStoreNames.contains('assets')) db.createObjectStore('assets'); }catch(e){}
+        try{ if(!db.objectStoreNames.contains('kv')) db.createObjectStore('kv'); }catch(e){}
+        try{ if(!db.objectStoreNames.contains('snap')) db.createObjectStore('snap'); }catch(e){}
+      };
       r.onsuccess=()=>{ this._db=r.result; res(r.result); };
       r.onerror=()=>rej(r.error);
+      r.onblocked=()=>rej(new Error('blocked'));
     });
   },
   async set(k,v){
@@ -2468,6 +2718,51 @@ const idb={
       const db=await this.open();
       const tx=db.transaction('assets','readwrite');
       tx.objectStore('assets').delete(k);
+    }catch(e){}
+  },
+  /* ---- 整包状态与自动备份 ---- */
+  async setKV(k,v){
+    const db=await this.open();
+    return new Promise((res,rej)=>{
+      const tx=db.transaction('kv','readwrite');
+      tx.objectStore('kv').put(v,k);
+      tx.oncomplete=()=>res(true); tx.onerror=()=>rej(tx.error);
+    });
+  },
+  async getKV(k){
+    try{
+      const db=await this.open();
+      return await new Promise((res)=>{
+        const tx=db.transaction('kv','readonly');
+        const rq=tx.objectStore('kv').get(k);
+        rq.onsuccess=()=>res(rq.result||null); rq.onerror=()=>res(null);
+      });
+    }catch(e){ return null; }
+  },
+  async snapPut(v){
+    const db=await this.open();
+    return new Promise((res,rej)=>{
+      const tx=db.transaction('snap','readwrite');
+      tx.objectStore('snap').put(v,v.ts);
+      tx.oncomplete=()=>res(true); tx.onerror=()=>rej(tx.error);
+    });
+  },
+  async snapList(){
+    try{
+      const db=await this.open();
+      const arr=await new Promise((res)=>{
+        const tx=db.transaction('snap','readonly');
+        const rq=tx.objectStore('snap').getAll();
+        rq.onsuccess=()=>res(rq.result||[]); rq.onerror=()=>res([]);
+      });
+      return arr.filter(x=>x&&x.json).sort((a,b)=>b.ts-a.ts);
+    }catch(e){ return []; }
+  },
+  async snapDel(ts){
+    try{
+      const db=await this.open();
+      const tx=db.transaction('snap','readwrite');
+      tx.objectStore('snap').delete(ts);
     }catch(e){}
   }
 };
@@ -2735,7 +3030,7 @@ function openApp(id){
   if(id==='forum'){ renderForum({top:true}); showForumInvite(); }
   if(id==='style'){ syncStyle(); }
   if(id==='behav'){ syncBehav(); }
-  if(id==='data'){ }
+  if(id==='data'){ refreshStorageUI(); }
 }
 function closeApp(){
   const v=$('#view');
@@ -4106,8 +4401,10 @@ function airsIconData(size){
 (function buildManifest(){
   try{
     const fallback='https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/VOGKbMZmjoeKxextK2cc9EylnTd';
-    const i192=airsIconData(192), i512=airsIconData(512);
-    const src192=i192||fallback, src512=i512||fallback;
+    /* 默认图标：用户上传的 Airs 标志（192 / 512 两档，失败时才退回 canvas 现画） */
+    const def192='https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/TQj4bZijQo2ct9x5P6vcJG42nSe';
+    const def512='https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/JGoxbkRnbozimTx3vPicBaEJnRb';
+    const src192=def192||airsIconData(192)||fallback, src512=def512||airsIconData(512)||fallback;
     const start=location.origin+location.pathname;
     const mf={
       id:location.pathname,
@@ -4127,7 +4424,7 @@ function airsIconData(size){
     const link=document.getElementById('appManifest');
     if(link) link.href='data:application/manifest+json;charset=utf-8,'+encodeURIComponent(JSON.stringify(mf));
     const ic=document.querySelector('link[rel="apple-touch-icon"]');
-    if(ic&&i512) ic.href=i512;
+    if(ic&&src512) ic.href=src512;
   }catch(e){}
 })();
 window.addEventListener('beforeinstallprompt',e=>{ e.preventDefault(); installPrompt=e; });
@@ -4779,6 +5076,50 @@ setInterval(()=>{
   save();
   if(currentApp!=='forum') foPopPost(S.forum.posts[0]);
   if(currentApp==='forum'){ if(foOpenId) foRenderDetail(); else renderForum(); }
+},1000);
+
+/* 论坛 · 对方主动来你的帖子下面评论（会一直持续，不是只在刚发帖时） */
+let foCmNext=0;
+function foAutoComment(){
+  const f=S.forum; if(!f||!Array.isArray(f.posts)) return false;
+  const now=Date.now();
+  const mine=f.posts.filter(p=>p&&p.by==='me'&&p.id);
+  if(!mine.length) return false;
+  /* 挑一条最近 3 分钟内没被对方评论过的我的帖子，避免连着刷 */
+  const cand=mine.filter(p=>{
+    let last=0;
+    (p.comments||[]).forEach(c=>{ if(c&&c.by==='them') last=Math.max(last,Number(c.ts)||0); });
+    return !last || now-last>180000;
+  });
+  if(!cand.length) return false;
+  const p=cand[Math.floor(Math.random()*cand.length)];
+  let pool=[];
+  try{ pool=cardPool().filter(c=>c&&c.text&&!/^#(IMG|STK)/.test(c.text)); }catch(e){ pool=[]; }
+  if(!pool.length) pool=(S.cards||[]).filter(c=>c&&c.text&&!/^#(IMG|STK)/.test(c.text));
+  if(!pool.length) return false;
+  const txt=String((pick(pool)||{}).text||'').trim();
+  if(!txt) return false;
+  p.comments=p.comments||[];
+  const myCs=p.comments.filter(c=>c&&c.by==='me');
+  const q=myCs.length?myCs[myCs.length-1]:null;
+  p.comments.push({id:uid(),by:'them',name:foName(),text:txt,ts:Date.now(),
+    re:q?{id:q.id,name:myName(),text:q.text.replace(/\s+/g,' ').slice(0,90),by:'me'}:null});
+  save();
+  if(currentApp==='forum'){
+    if(foOpenId===p.id){ foRenderDetail(); foScrollEnd(); }
+    else renderForum();
+  }
+  return true;
+}
+setInterval(()=>{
+  const f=S.forum; if(!f) return;
+  const rate=Math.max(0,Math.min(100,Number(f.newRate)||0));
+  if(!rate){ foCmNext=0; return; }
+  if(!foCmNext){ foCmNext=Date.now()+150000; return; }
+  if(Date.now()<foCmNext) return;
+  foCmNext=Date.now()+150000;
+  if(Math.random()*100>=Math.max(20,Math.min(70,rate))) return;
+  foAutoComment();
 },1000);
 
 /* 引用跳转 */
@@ -6049,12 +6390,37 @@ if(_rbBtn) _rbBtn.addEventListener('click',()=>{
 $('#resetAll').addEventListener('click',()=>{
   confirmSheet('重置所有数据？',()=>{
     localStorage.removeItem(KEY);
+    try{ localStorage.removeItem(TS_KEY); }catch(e){}
     S=seed(); save();
+    /* 重置后把自动备份也清掉，免得下次空白启动又把旧数据捞回来 */
+    try{ idb.snapList().then(list=>list.forEach(s=>idb.snapDel(s.ts))); }catch(e){}
     C={group:'__all',q:'',mode:false,sel:new Set()};
     $('#batchBar').classList.remove('on');
     boot(); toast('已重置');
   },true);
 });
+/* ---- 存储面板 ---- */
+const _stPersistBtn=$('#stPersistBtn');
+if(_stPersistBtn) _stPersistBtn.addEventListener('click',async()=>{
+  persistState='unknown';
+  await askPersist();
+  refreshStorageUI();
+  toast(persistState==='granted'?'已开启持久化存储':'系统没有授予，建议定期导出备份');
+});
+const _stSnapNow=$('#stSnapNow');
+if(_stSnapNow) _stSnapNow.addEventListener('click',async()=>{
+  const json=storeJSON();
+  if(!json){ toast('备份失败'); return; }
+  _snapAt=0;
+  try{
+    await idb.snapPut({ts:Date.now(),size:json.length,json});
+    const all=await idb.snapList();
+    for(const s of all.slice(SNAP_MAX)) await idb.snapDel(s.ts);
+    refreshStorageUI(); toast('已备份');
+  }catch(e){ toast('备份失败'); }
+});
+const _stSnapList=$('#stSnapList');
+if(_stSnapList) _stSnapList.addEventListener('click',openSnapList);
 
 /* ============ 弹层 ============ */
 function openSheet(html,after){
@@ -6674,13 +7040,14 @@ function foSendComment(){
   p.comments.push({id:uid(),by:'me',text:v,ts:Date.now(),re});
   foRep=null; syncFoRepBar();
   el.value=''; save(); foRenderDetail(); foScrollEnd();
-  if(p.by!=='them'||foTyping) return;
+  /* 自己发的帖子也要能收到回复：不再限定「只有对方发的帖子」 */
+  if(foTyping) return;
   const sec=Math.max(.6,S.forum.delay||3);
   const wait=Math.round(randInt(6,Math.round(sec*10))*100);
   foTyping=true;
   setTimeout(()=>{
     foTyping=false;
-    const pool=S.cards.filter(c=>!c.blocked&&c.text);
+    const pool=cardPool().filter(c=>c&&c.text&&!/^#(IMG|STK)/.test(c.text));
     if(pool.length){
       const mine=p.comments.filter(c=>c.by==='me');
       const q=mine.length?mine[mine.length-1]:null;
@@ -7344,6 +7711,12 @@ function boot(){
   if(currentApp==='style') syncStyle();
   if(currentApp==='behav') syncBehav();
   if(currentApp==='groupset') renderMembers();
+  /* 持久化只做一次：申请系统持久化 + 与数据库对账 */
+  if(!boot._st){
+    boot._st=1;
+    askPersist();
+    setTimeout(()=>{ try{ storageBoot(); }catch(e){} },260);
+  }
 }
 window.addEventListener('load',()=>{
   renderHome();
