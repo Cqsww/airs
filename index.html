@@ -4382,29 +4382,12 @@ function openPlusSheet(){
 }
 /* ---------- 安装到桌面 ---------- */
 let installPrompt=null;
-function airsIconData(size){
-  /* 用 canvas 现画图标，避免外链图标跨域/失效导致“无法安装此应用” */
-  try{
-    const c=document.createElement('canvas'); c.width=c.height=size;
-    const g=c.getContext('2d');
-    g.fillStyle='#ffffff'; g.fillRect(0,0,size,size);
-    g.fillStyle='#111111';
-    g.textAlign='center'; g.textBaseline='middle';
-    g.font='600 '+(size*0.24)+'px "Times New Roman",Georgia,serif';
-    g.fillText('Airs',size/2,size*0.46);
-    g.font=(size*0.045)+'px "Helvetica Neue",Arial,sans-serif';
-    g.fillStyle='#8a8a90';
-    g.fillText('BREATHE FRESH AIR',size/2,size*0.66);
-    return c.toDataURL('image/png');
-  }catch(e){ return ''; }
-}
 (function buildManifest(){
   try{
-    const fallback='https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/VOGKbMZmjoeKxextK2cc9EylnTd';
-    /* 默认图标：用户上传的 Airs 标志（192 / 512 两档，失败时才退回 canvas 现画） */
+    /* 默认图标：用户上传的 Airs 标志（192 / 512 两档） */
     const def192='https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/TQj4bZijQo2ct9x5P6vcJG42nSe';
     const def512='https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/JGoxbkRnbozimTx3vPicBaEJnRb';
-    const src192=def192||airsIconData(192)||fallback, src512=def512||airsIconData(512)||fallback;
+    const src192=def192, src512=def512;
     const start=location.origin+location.pathname;
     const mf={
       id:location.pathname,
@@ -4887,27 +4870,27 @@ function doReply(){
   if(!st.groupOn && Math.random()*100 < Number(st.callVideoRate==null?8:st.callVideoRate)){
     if(startThemCall('video')) return;
   }
-  /* 回复类型：字卡 / 表情包 / emoji，按行为页设定的概率（合计 100%） */
+  /* 回复类型：字卡 / 表情包 / emoji，按行为页设定的概率抽（合计 100%）
+     严格生效：某项概率为 0（或对应库为空）时，该项绝不出现，也不会把份额偷偷转给别人 */
   {
-    const wCard=Math.max(0,Number(st.pCard==null?84:st.pCard));
-    const wStk=Math.max(0,Number(st.pStk==null?9:st.pStk));
-    const wEmo=Math.max(0,Number(st.pEmo==null?7:st.pEmo));
-    const total=wCard+wStk+wEmo;
-    if(total>0){
-      const r=Math.random()*total;
-      const stks=Array.isArray(S.stickers)?S.stickers:[];
-      if(r<wStk && stks.length){
-        const sk=pick(stks);
-        pushMsg({id:uid(),role:'them',kind:'sticker',key:(sk&&sk.key)||'',src:(sk&&sk.src)||'',ts:Date.now(),sender:pickSender(),quote:null});
-        markMineReadSoon(); playSound(); return;
-      }
-      if(r<wStk+wEmo){
-        const em=emoList();
-        if(em.length){
-          pushMsg({id:uid(),role:'them',kind:'sticker',text:pick(em),ts:Date.now(),sender:pickSender(),quote:null});
-          markMineReadSoon(); playSound(); return;
-        }
-      }
+    const stks=Array.isArray(S.stickers)?S.stickers:[];
+    const ems=emoList();
+    let wCard=Math.max(0,Number(st.pCard==null?84:st.pCard));
+    let wStk=Math.max(0,Number(st.pStk==null?9:st.pStk));
+    let wEmo=Math.max(0,Number(st.pEmo==null?7:st.pEmo));
+    if(!stks.length) wStk=0;
+    if(!ems.length) wEmo=0;
+    let total=wCard+wStk+wEmo;
+    if(total<=0){ wCard=100; total=100; }
+    const r=Math.random()*total;
+    if(r<wStk){
+      const sk=pick(stks);
+      pushMsg({id:uid(),role:'them',kind:'sticker',key:(sk&&sk.key)||'',src:(sk&&sk.src)||'',ts:Date.now(),sender:pickSender(),quote:null});
+      markMineReadSoon(); playSound(); return;
+    }
+    if(r<wStk+wEmo){
+      pushMsg({id:uid(),role:'them',kind:'sticker',text:pick(ems),ts:Date.now(),sender:pickSender(),quote:null});
+      markMineReadSoon(); playSound(); return;
     }
   }
   if(!st.groupOn && Math.random()*100 < 5){ /* 梦角主动查岗固定 5% */
