@@ -18,7 +18,7 @@
 html,body{height:100%;margin:0;padding:0;overscroll-behavior:none;}
 html{background:#f2f2f5;}
 html[data-dark="1"]{background:#0b0b0d;}
-body{background:#0a0a0b;display:flex;align-items:center;justify-content:center;overflow:hidden;
+body{background:#0a0a0b;display:flex;align-items:flex-start;justify-content:center;overflow:hidden;
  font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",sans-serif;}
 
 #root{
@@ -29,7 +29,7 @@ body{background:#0a0a0b;display:flex;align-items:center;justify-content:center;o
   --bMe:#141416; --cMe:#ffffff; --bThem:#ffffff; --cThem:#0e0e10;
   --glow:rgba(0,0,0,.05);
   --wall:none; --wallveil:rgba(242,242,245,.52); --bubline:#2b2b33;
-  position:relative;width:100%;max-width:430px;
+  position:relative;width:100%;max-width:none;
   height:100%;height:100dvh;
   overflow:hidden;
   background:var(--bg);color:var(--text);font-family:var(--font);
@@ -46,13 +46,14 @@ body{background:#0a0a0b;display:flex;align-items:center;justify-content:center;o
   html{background:#f2f2f5;} html[data-dark="1"]{background:#0b0b0d;}
   body{background:transparent;align-items:flex-start;}
 }
+/* 不再给页面任何高度上限：宽屏/平板/桌面也一样从顶部铺到底部 */
 @media(min-width:520px){
-  #root{height:min(880px,calc(100dvh - 28px));max-width:402px;border-radius:42px;
-    box-shadow:0 40px 110px rgba(0,0,0,.75),0 0 0 1px rgba(255,255,255,.09);}
+  body{background:transparent;}
 }
 
 /* 用真实可视高度撑满页面，键盘弹出时整页上移贴住键盘 */
-#root{height:var(--vph,100dvh);transform:translateY(calc(var(--kb,0px) * -1));
+#root{height:var(--vph,100dvh);min-height:var(--vph,100dvh);
+  transform:translateY(calc(var(--kb,0px) * -1));
   transition:background .35s,color .35s,transform .18s cubic-bezier(.22,.61,.36,1);}
 
 /* 顶部实心条：盖住安全区，杜绝半透/模糊/阴影 */
@@ -5367,14 +5368,27 @@ function openCardSheet(text,card){
   });
 }
 function openBatchSheet(){
+  const names=allGroupNames();
   openSheet(`
     <div class="st">批量添加</div>
     <textarea class="ta" id="btText" style="min-height:200px" placeholder="【分组】&#10;每行一条"></textarea>
+    <select class="sel" id="btGroup">
+      <option value="">按内容里的【分组】自动分配</option>
+      ${names.map(n=>`<option value="${esc(n)}">${esc(n)}</option>`).join('')}
+      <option value="__new">＋ 新建分组</option>
+    </select>
+    <input class="inp full" id="btNew" placeholder="分组名称" style="display:none">
     <div class="sheet-acts"><button class="btn ghost" data-close>取消</button><button class="btn" id="btOk">添加</button></div>
   `,()=>{
+    $('#btGroup').addEventListener('change',e=>{
+      $('#btNew').style.display=e.target.value==='__new'?'block':'none';
+    });
     $('#btOk').addEventListener('click',()=>{
       const items=parseCardTxt($('#btText').value);
       if(!items.length){ toast('没有内容'); return; }
+      let g=$('#btGroup').value;
+      if(g==='__new') g=ensureGroup($('#btNew').value.trim()||'未分组');
+      if(g) items.forEach(it=>{ it.group=g; });
       const n=addCards(items);
       const dd=dedupeCards();
       closeSheet(); renderCards(); renderChips(); toast('添加 '+n+' 条'+(dd?('，去掉重复 '+dd+' 条'):''));
