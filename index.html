@@ -3431,6 +3431,10 @@ function ensureChats(){
     S.chats=[{id:'ch_main',name:st.partnerName||'梦角',avatar:st.partnerAvatar||'',
       msgs:Array.isArray(S.messages)?S.messages:[]}];
     S.activeChat='ch_main';
+    /* 新用户：首个会话的火花也在这里定下基数 */
+    const c0=S.chats[0];
+    if(!c0.sparkSeeded){ c0.spark=1+Math.floor(Math.random()*365); c0.sparkDay=''; c0.sparkType=''; c0.sparkSeeded=1; }
+    st.sparkSplit=1;
     return;
   }
   S.chats.forEach((c,i)=>{
@@ -3441,6 +3445,41 @@ function ensureChats(){
     if(c.group&&(typeof c.name!=='string'||!c.name)) c.name='群聊';
     if(c.group&&!Array.isArray(c.memberIds)) c.memberIds=[];
   });
+  /* 火花按会话分桶：老存档把原来的全局火花留给第一个会话，其余会话各自随机 */
+  const gdy=(st.dy&&typeof st.dy==='object')?st.dy:null;
+  const moved=!!st.sparkSplit;
+  /* 旧版全局火花属于当时正在看的那个会话，没有就归第一个会话 */
+  const heir=(S.chats.find(c=>c.id===S.activeChat)||S.chats[0]||{}).id;
+  S.chats.forEach(c=>{
+    if(!c.sparkSeeded){
+      if(!moved&&c.id===heir&&gdy&&(gdy.sparkSeeded||gdy.spark)){
+        c.spark=Number(gdy.spark)||1;
+        c.sparkDay=typeof gdy.sparkDay==='string'?gdy.sparkDay:'';
+        c.sparkType=typeof gdy.sparkType==='string'?gdy.sparkType:'';
+      }else{
+        c.spark=dyRandSpark(S.chats.filter(x=>x!==c).map(x=>x.spark));
+        c.sparkDay='';
+        c.sparkType='';
+      }
+      c.sparkSeeded=1;
+    }
+    if(typeof c.spark!=='number'||!isFinite(c.spark)||c.spark<0) c.spark=dyRandSpark(S.chats.filter(x=>x!==c).map(x=>x.spark));
+    if(typeof c.sparkDay!=='string') c.sparkDay='';
+    if(typeof c.sparkType!=='string') c.sparkType='';
+  });
+  /* 旧版全局火花串通的存档：多个会话天数完全相同 → 只留第一个，其余各自重随机（一次性对账） */
+  if(!st.sparkDedup){
+    const seen={};
+    S.chats.forEach(c=>{
+      const k=String(c.spark);
+      if(seen[k]){
+        c.spark=dyRandSpark(S.chats.filter(x=>x!==c).map(x=>x.spark));
+        c.sparkDay=''; c.sparkType='';
+      }else seen[k]=1;
+    });
+    st.sparkDedup=1;
+  }
+  st.sparkSplit=1;
   if(!S.chats.some(c=>c.id===S.activeChat)) S.activeChat=S.chats[0].id;
   const cur=chatById(S.activeChat);
   if(cur){
@@ -9395,13 +9434,38 @@ function dyS(){
   const def={spark:1+Math.floor(Math.random()*365),sparkDay:'',showSpark:true,mute:false,pin:false,liveRemind:false,
     wall:'snow',wallUrl:'',bubble:DY_BUB[0],msgs:null,backup:null,voice:false,sparkType:''};
   Object.keys(def).forEach(k=>{ if(d[k]===undefined) d[k]=def[k]; });
-  /* 火花天数首次随机定在 1-365 之间，之后在这个基数上随互聊递增 */
-  if(!d.sparkSeeded){ d.spark=def.spark; d.sparkSeeded=true; }
+  /* 火花天数不再存在全局配置里（见 dySpkOf：按会话各自保存），旧字段只留作迁移 */
   /* 去掉旧版红/紫/绿气泡，旧存档回落到默认我方蓝 */
   if(DY_BUB.indexOf(d.bubble)<0) d.bubble=DY_BUB[0];
   if(!Array.isArray(d.msgs)) d.msgs=[];
   return d;
 }
+/* 火花按聊天分开存：每个会话各有一份天数 / 续火花日期 / 火花类型，互不串通 */
+/* 在 1~365 里取一个不和其它会话重复的天数，保证每个聊天框的火花都不一样 */
+function dyRandSpark(taken){
+  const used=(Array.isArray(taken)?taken:[]).map(Number).filter(n=>isFinite(n));
+  for(let i=0;i<60;i++){
+    const n=1+Math.floor(Math.random()*365);
+    if(used.indexOf(n)<0) return n;
+  }
+  for(let n=1;n<=365;n++){ if(used.indexOf(n)<0) return n; }
+  return 1+Math.floor(Math.random()*365);
+}
+function dySpkOf(c){
+  c=c||(typeof activeChatObj==='function'?activeChatObj():null)
+    ||(typeof chatById==='function'?chatById(S.activeChat):null)
+    ||((S.chats||[]).find(x=>x&&x.id)||null);
+  if(!c) return {spark:1,sparkDay:'',sparkType:''};
+  if(!c.sparkSeeded){
+    c.spark=dyRandSpark((S.chats||[]).filter(x=>x!==c).map(x=>x.spark));
+    c.sparkDay=''; c.sparkType=''; c.sparkSeeded=1;
+  }
+  if(typeof c.spark!=='number'||!isFinite(c.spark)||c.spark<0) c.spark=dyRandSpark((S.chats||[]).filter(x=>x!==c).map(x=>x.spark));
+  if(typeof c.sparkDay!=='string') c.sparkDay='';
+  if(typeof c.sparkType!=='string') c.sparkType='';
+  return c;
+}
+function dySpk(){ return dySpkOf(null); }
 function dySeed(){
   return [
     {id:uid(),role:'them',kind:'moon',time:'周一 23:41'},
@@ -9530,16 +9594,16 @@ function dySticker(kind,u){
 }
 
 function dyRender(){
-  const d=dyS(), ava=dyAva();
+  const d=dyS(), spk=dySpk(), ava=dyAva();
   const badge=$('#dyFireBadge'); if(badge) badge.style.display=d.showSpark?'flex':'none';
   const ico=$('#dyFireIco');
   if(ico){
-    ico.innerHTML=d.sparkType
-      ? `<span class="dy-flame-mini">${spkFlame(d.sparkType)}</span>`
+    ico.innerHTML=spk.sparkType
+      ? `<span class="dy-flame-mini">${spkFlame(spk.sparkType)}</span>`
       : `<svg class="dy-drop" viewBox="0 0 24 24"><path d="M12 2C9 7 5 10.5 5 15a7 7 0 0 0 14 0c0-4.5-4-8-7-13z" fill="#9299a8" stroke="none"/></svg>`;
   }
-  const n=$('#dyFireN'); if(n) n.textContent=d.spark;
-  const sn=$('#dySparkN'); if(sn) sn.textContent=d.spark;
+  const n=$('#dyFireN'); if(n) n.textContent=spk.spark;
+  const sn=$('#dySparkN'); if(sn) sn.textContent=spk.spark;
   const nm=$('#dyNavName'); if(nm) nm.textContent=dyName();
   const na=$('#dyNavAva'); if(na){ na.style.backgroundImage=ava?`url("${ava}")`:''; na.textContent=ava?'':dyName().slice(0,1); }
   const ia=$('#dyIAva'); if(ia){ ia.style.backgroundImage=ava?`url("${ava}")`:''; ia.textContent=ava?'':dyName().slice(0,1); }
@@ -9627,15 +9691,15 @@ function dyLeave(){ try{ applyTheme(); }catch(e){} }
 function dySyncInfo(){
   const d=dyS();
   $$('#dyInfo [data-dysw]').forEach(i=>{ i.checked=!!d[i.dataset.dysw]; });
-  const sn=$('#dySparkN'); if(sn) sn.textContent=d.spark;
+  const sn=$('#dySparkN'); if(sn) sn.textContent=dySpk().spark;
   const sz=$('#dySize'); if(sz) sz.textContent=(S.messages||[]).length?'1.7 MB':'0 MB';
 }
 
 /* ---- 续火花 ---- */
 function dySpark(){
-  const d=dyS();
+  const d=dySpk();
   if(d.sparkDay===dyToday()){ toast('今天的火花已经续上啦'); return; }
-  d.spark=(Number(d.spark)||0)+1; d.sparkDay=dyToday();
+  d.spark=(Number(d.spark)||0)+1; d.sparkDay=dyToday(); saveNow();
   pushMsg({id:uid(),role:'me',text:`🔥 火花已续上 · 连续 ${d.spark} 天`,ts:Date.now(),read:false,sender:null,quote:null,quoteId:null});
   playSound(); triggerReply(false);
   dyRender(); dySyncInfo();
@@ -9644,7 +9708,7 @@ function dySpark(){
   if(ap){ const b=document.createElement('div'); b.className='dy-burst'; b.textContent='🔥'; ap.appendChild(b); setTimeout(()=>b.remove(),1100); }
 }
 function dySparkSheet(){
-  const d=dyS();
+  const d=dySpk();
   openSheet(`<div class="st">连续聊天火花</div>
     <div class="dy-spk">
       <div class="dy-spk-f">🔥</div>
@@ -9661,7 +9725,7 @@ function dySparkSheet(){
 /* 点亮后：火花天数按自然日递增，一天最多 +1，不随消息轮数/次数累加 */
 function sparkChatBump(){
   try{
-    const d=dyS();
+    const d=dySpk();
     if(!d.sparkType) return;
     const a=S.messages||[], cur=a[a.length-1], prev=a[a.length-2];
     if(!cur||!prev||cur.role===prev.role) return;
@@ -9693,12 +9757,14 @@ function dyInviteOpen(){
   }));
 }
 function dyInviteClose(){ const ov=$('#dyInvite'); if(ov) ov.classList.remove('on'); }
-function sparkAccept(id){
-  const m=S.messages.find(x=>x.id===id);
+function sparkAccept(id,cid){
+  const chat=(cid&&typeof chatById==='function')?chatById(cid):null;
+  const list=chat?chatMsgsOf(chat):(S.messages||[]);
+  const m=list.find(x=>x.id===id);
   if(!m||m.kind!=='sparkInvite'||m.state==='accepted') return;
   m.state='accepted'; saveNow();
   if(!refreshMsgNode(id)) renderChat();
-  const d=dyS(); d.sparkType=m.spk; saveNow();
+  const sp=chat?dySpkOf(chat):dySpk(); sp.sparkType=m.spk; saveNow();
   if(typeof dyRender==='function') dyRender();
   /* 接受后聊天框出现「连续互聊点亮火花」框：谁接受就落在谁那侧 */
   setTimeout(()=>{
@@ -9713,11 +9779,12 @@ function dyInviteSend(){
   dyInviteClose();
   const m={id:uid(),role:'me',kind:'sparkInvite',spk:type,state:'pending',
     text:'邀请点亮'+type+'火花',ts:Date.now(),read:false,sender:null,quote:null};
+  const cid=S.activeChat;
   pushMsg(m);
   playSound();
   toast('已邀请 '+dyName()+' 点亮'+type+'火花');
-  /* 对方稍后接受邀请 */
-  setTimeout(()=>sparkAccept(m.id),1900);
+  /* 对方稍后接受邀请（记住是哪个会话发起的） */
+  setTimeout(()=>sparkAccept(m.id,cid),1900);
 }
 
 /* ---- 弹层：贴纸 / 表情 / 背景 / 气泡 / 装扮 ---- */
