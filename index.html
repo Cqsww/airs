@@ -4495,6 +4495,9 @@ let snapHold=0;
 /* 只有真的盯着聊天框，才算「已读」：在消息列表 / 聊天信息 / 转账详情等页面收到的消息保持未读 */
 function chatPageVisible(){
   if(currentApp!=='chat') return false;
+  /* 切后台 / 锁屏时页面状态还停在聊天页，但那已经不是「盯着看」：
+     这时消息要留未读并推系统通知，不能悄悄标成已读 */
+  if(document.visibilityState!=='visible') return false;
   const lp=$('#chatListPage'); if(lp&&lp.classList.contains('on')) return false;
   const pp=$('#payPage'); if(pp&&pp.classList.contains('on')) return false;
   const di=$('#dyInfo'); if(di&&di.classList.contains('on')) return false;
@@ -4543,8 +4546,11 @@ function pushMsg(m){
   if(S.messages.length>20000) S.messages=S.messages.slice(-20000);
   save();
   if(currentApp==='chat'){
+    const fg=(document.visibilityState==='visible');
     if(chatPageVisible()){ m.read=true; S.lastReadAt=Math.max(m.ts||Date.now(),Date.now()); }
     appendMsgNode(m);
+    /* 人在聊天页、App 却在后台（或锁屏）：以前这条分支完全不发通知，所以切后台收不到提示 */
+    if(m.role==='them'&&!fg){ try{ notify(m); }catch(e){} }
   }
   else if(m.role==='them'){
     notify(m);
@@ -6962,7 +6968,7 @@ function notify(m){
   if(!S.settings.notifyOn) return;
   const mem=memberOf(m.sender);
   const title=S.settings.groupOn&&mem?mem.name:(S.settings.partnerName||'消息');
-  const body=String((m&&m.text)||'');
+  const body=notifBody(m);
   /* APK：走系统通知栏（WebView 没有 Notification 接口） */
   if(window.AirsNative&&typeof AirsNative.notify==='function'){
     /* 只有真人在聊天页里看着的时候不打扰；切到后台(失焦)照样推 */
@@ -6973,6 +6979,22 @@ function notify(m){
   if(!('Notification' in window) || Notification.permission!=='granted') return;
   if(document.visibilityState==='visible' && currentApp==='chat') return;
   try{ new Notification(title,{body, silent:true, tag:'xinxia'}); }catch(e){}
+}
+/* 通知栏正文：没文字的消息（表情、邀请卡、转账、语音等）给个人话兜底，别推一条空白通知 */
+function notifBody(m){
+  if(!m) return '';
+  const t=String(m.text||'').trim();
+  if(t) return t;
+  const k=String(m.kind||'');
+  if(k==='sticker'||k==='emoji') return '[表情]';
+  if(k==='img') return '[图片]';
+  if(k==='voice') return '[语音]';
+  if(k==='call'||k==='vcall') return '通话邀请';
+  if(k==='invite') return '发来一张邀请';
+  if(k==='checkin') return '发来一个打卡';
+  if(k==='sparkInvite') return '发来一个火花邀请';
+  if(k==='transfer') return '给你转账了';
+  return '新消息';
 }
 /* ---------- 后台保活：屏幕常亮 + 30 分钟静音音频 + 系统通知 ---------- */
 let _kaAudio=null, _kaLock=null, _kaBoot=false, _kaCtx=null, _kaOsc=null, _kaGain=null, _kaWorker=null, _kaUrl='', _kaSilentUrl='', _kaGesture=false;
@@ -9705,6 +9727,9 @@ window.addEventListener('load',()=>{
 document.addEventListener('visibilitychange',()=>{
   if(document.visibilityState==='visible'){
     tickClock(); if(typeof lateTick==='function') lateTick();
+    try{ refreshUnreadUI(); }catch(e){}
+    /* 回到前台、还停在这个聊天页：刚才后台收到的消息算看过了 */
+    try{ if(chatPageVisible()) markChatRead(); }catch(e){}
     /* 从后台回来时把某音壁纸按存档重新贴一次，避免画面回到默认壁纸 */
     try{ const l=document.getElementById('app-douyin'); if(l&&l.classList.contains('on')&&typeof dyApplyWall==='function') dyApplyWall(); }catch(e){}
   }
