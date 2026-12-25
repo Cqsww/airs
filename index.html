@@ -2862,7 +2862,7 @@ const DEFS={
 /* 本次启动有没有落到「初始数据」——用来判断 localStorage 是不是被清过（主屏独立存储） */
 let _bootFromEmpty=false;
 function seedFallback(rawIn){ if(!rawIn) _bootFromEmpty=true; return seed(); }
-let S=load();
+let S=load(natBootRaw());
 function load(rawIn){
   try{
     let raw=rawIn||localStorage.getItem(KEY);
@@ -2894,6 +2894,8 @@ function load(rawIn){
         if(typeof st.pCard!=='number') st.pCard=84;
         if(typeof st.pStk!=='number') st.pStk=9;
         if(typeof st.pEmo!=='number') st.pEmo=7;
+        if(!Array.isArray(st.soundIds)) st.soundIds=[];
+        if(!Array.isArray(st.soundList)) st.soundList=[];
         if(!st.userIcons||typeof st.userIcons!=='object') st.userIcons={};
         if(!st.iconBase||typeof st.iconBase!=='object') st.iconBase=Object.assign({},st.appIcons||{});
         st.appIcons=Object.assign({},st.iconBase,st.userIcons);
@@ -2986,6 +2988,52 @@ function seed(){
   return s;
 }
 let _saveTimer=null, _savePending=false, _quotaWarn=false, _storageReady=false;
+let _lastSaved='', _natBakAt=0;
+/* ============ APK 原生文件存储 ============
+   APK 里页面跑在 file:///android_asset/index.html，属于「不透明来源」：
+   localStorage 常常直接抛异常（以前被统统当成「存储已满」误报），
+   IndexedDB 也可能被禁止，于是聊天记录重启就没了。
+   这里接一层原生文件存储：整包 JSON 写进应用私有目录，容量跟随手机存储，
+   浏览器版没有这个桥，行为完全不变。 */
+function natBridge(){
+  try{ return (window.AirsNative&&typeof AirsNative.loadState==='function')?window.AirsNative:null; }
+  catch(e){ return null; }
+}
+function natBootRaw(){
+  const b=natBridge(); if(!b) return '';
+  try{
+    const str=b.loadState();
+    if(typeof str!=='string'||str.length<2) return '';
+    const d=JSON.parse(str);
+    if(!d||typeof d!=='object'||!d.settings) return '';
+    return str;
+  }catch(e){ return ''; }
+}
+function natSave(json,ts){
+  const b=natBridge(); if(!b) return false;
+  try{ b.saveState(json,String(ts||Date.now())); return true; }catch(e){ return false; }
+}
+function natBackup(json){
+  const b=natBridge();
+  if(!b||typeof b.saveBackup!=='function'||!json||json.length<200) return false;
+  try{ b.saveBackup(json); return true; }catch(e){ return false; }
+}
+function natLoadBackup(){
+  const b=natBridge();
+  if(!b||typeof b.loadBackup!=='function') return '';
+  try{ const str=b.loadBackup(); return (typeof str==='string')?str:''; }catch(e){ return ''; }
+}
+function natClear(){
+  const b=natBridge(); if(!b||typeof b.clearState!=='function') return;
+  try{ b.clearState(); }catch(e){}
+}
+function isQuotaErr(e){
+  if(!e) return false;
+  const n=String(e.name||'');
+  if(n==='QuotaExceededError'||n==='NS_ERROR_DOM_QUOTA_REACHED') return true;
+  if(e.code===22||e.code===1014) return true;
+  return /quota/i.test(String(e.message||''));
+}
 function storeJSON(){ try{ return JSON.stringify(S); }catch(e){ return ''; } }
 function saveNow(){
   _saveTimer=null;
@@ -2993,14 +3041,35 @@ function saveNow(){
   if(!_storageReady){ _savePending=true; return; }
   _savePending=false;
   const json=storeJSON(), ts=Date.now();
+  /* APK：先落原生文件（没有来源配额、容量跟着手机存储走）；
+     同时每分钟留一份上一代存档做备份（原生版里 localStorage 的备份键写不进去） */
+  let natOk=false;
+  if(natBridge()&&_lastSaved&&_lastSaved.length>200&&(ts-(_natBakAt||0)>60000)){
+    if(natBackup(_lastSaved)) _natBakAt=ts;
+  }
+  natOk=natSave(json,ts);
+  _lastSaved=json;
+  let locOk=false, lastErr=null;
   try{
     const prev=localStorage.getItem(KEY);
     if(prev&&prev.length>200&&prev.length<1800000){ try{ localStorage.setItem(BAK,prev); }catch(_){ } }
     localStorage.setItem(KEY,json);
-    _quotaWarn=false;
+    locOk=true; _quotaWarn=false;
   }catch(e){
-    /* 本地存储满了：整包改存数据库，页面照常可用 */
-    if(!_quotaWarn){ _quotaWarn=true; setTimeout(()=>toast('本地存储已满：数据已改存到本地数据库'),60); }
+    lastErr=e;
+    /* 真是配额不够：先扔掉旧备份/损坏存档腾地方，再试一次 */
+    if(isQuotaErr(e)){
+      try{
+        localStorage.removeItem(BAK); localStorage.removeItem(CORRUPT);
+        localStorage.setItem(KEY,json);
+        locOk=true; _quotaWarn=false;
+      }catch(e2){ lastErr=e2; }
+    }
+  }
+  /* 只有「真配额不足、且原生也存不下」才提示；file:// 被禁写不再误报 */
+  if(!locOk && isQuotaErr(lastErr) && !natOk && !_quotaWarn){
+    _quotaWarn=true;
+    setTimeout(()=>toast('本地存储已满：数据已改存到本地数据库'),60);
   }
   /* 时间戳单独写：主键写失败时也要留下「最后保存时间」，重启对账才判得准新旧 */
   try{ localStorage.setItem(TS_KEY,String(ts)); }catch(_){ }
@@ -3051,18 +3120,22 @@ function snapshotMaybe(json,ts){
 }
 function richOf(d){
   if(!d) return 0;
-  return ((d.messages||[]).length*3)+((d.cards||[]).length)+((d.leno||[]).length*2)+
+  let chatMsgs=0;
+  try{ (d.chats||[]).forEach(c=>{ if(c&&Array.isArray(c.msgs)) chatMsgs+=c.msgs.length; }); }catch(e){}
+  return ((d.messages||[]).length*3)+chatMsgs*3+((d.cards||[]).length)+((d.leno||[]).length*2)+
          (((d.forum&&d.forum.posts)||[]).length*2)+(d.echoStat?1:0);
 }
 function looksUntouched(d){
   if(!d) return true;
-  return !(d.messages||[]).length && !(d.leno||[]).length &&
-         !(((d.forum&&d.forum.posts)||[]).length) && !d.echoStat;
+  return activityOf(d)===0;
 }
 function activityOf(d){
   if(!d) return 0;
-  return ((d.messages||[]).length)+((d.leno||[]).length)+
-         (((d.forum&&d.forum.posts)||[]).length)+(d.echoStat?1:0);
+  let n=((d.messages||[]).length)+((d.leno||[]).length)+
+        (((d.forum&&d.forum.posts)||[]).length)+(d.echoStat?1:0);
+  /* 各聊天里的消息也要算：只按 S.messages 判断会把「聊天里聊了很多」的存档当成空壳丢掉 */
+  try{ (d.chats||[]).forEach(c=>{ if(c&&Array.isArray(c.msgs)) n+=c.msgs.length; }); }catch(e){}
+  return n;
 }
 let _seedCards=null;
 function seedCardSet(){
@@ -3078,7 +3151,9 @@ function hasOwnCards(d){
 }
 function hasRealData(d){
   if(!d) return false;
-  return activityOf(d)>2 || hasOwnCards(d);
+  /* 只要有一条聊天/字卡/朋友圈内容就算「有真数据」；纯初始数据（0 条）仍然不算，
+     这样既不会把空壳当存档恢复，也不会把「只聊了一两句」的存档丢掉 */
+  return activityOf(d)>0 || hasOwnCards(d);
 }
 async function latestGoodSnap(){
   try{
@@ -3094,6 +3169,17 @@ async function latestGoodSnap(){
 async function reconcileStore(){
   let localRaw='', localTs=0;
   try{ localRaw=localStorage.getItem(KEY)||''; localTs=Number(localStorage.getItem(TS_KEY)||0)||0; }catch(e){}
+  /* APK：原生文件里有真数据就以它为准，避免被「浏览器存储被禁」的空白/旧壳覆盖 */
+  const _natRaw=natBootRaw();
+  if(_natRaw){
+    let _natD=null;
+    try{ _natD=JSON.parse(_natRaw); }catch(e){ _natD=null; }
+    if(_natD&&hasRealData(_natD)){
+      try{ await idb.setKV(DB_KEY,{json:_natRaw,ts:Date.now()}); }catch(e){}
+      try{ if(!localRaw) localStorage.setItem(KEY,_natRaw); }catch(e){}
+      return;
+    }
+  }
   let rec=null;
   try{ rec=await idb.getKV(DB_KEY); }catch(e){}
   if(!rec||!rec.json){
@@ -3134,10 +3220,17 @@ async function reconcileStore(){
 }
 /* 启动流程里的存储收尾：先对账，再允许写盘 */
 async function storageBoot(){
-  try{ await reconcileStore(); }catch(e){}
+  /* IndexedDB 在 APK 的 file:// 来源上可能既不成功也不报错地挂住，
+     所以给对账一个上限，超时也照常开启保存，绝不让写盘一直卡住 */
+  try{ await Promise.race([reconcileStore(), new Promise(r=>setTimeout(r,1800))]); }catch(e){}
   _storageReady=true;
   if(_savePending){ saveNow(); }
-  else { try{ await idb.setKV(DB_KEY,{json:storeJSON(),ts:Number(localStorage.getItem(TS_KEY)||0)||Date.now()}); }catch(e){} }
+  else {
+    try{ natSave(storeJSON(),Date.now()); }catch(e){}
+    try{ await idb.setKV(DB_KEY,{json:storeJSON(),ts:Number(localStorage.getItem(TS_KEY)||0)||Date.now()}); }catch(e){}
+  }
+  /* 老存档里的音效是整段 dataURL，搬到 IndexedDB 去，别挤占主存储 */
+  try{ sndMigrate().then(()=>{ sndWarm(); try{ syncBehav(); }catch(e){} }); }catch(e){}
 }
 function adoptState(json,ts,msg){
   let next=null;
@@ -6852,8 +6945,8 @@ function openChatMenu(){
       if(k==='cardset'){ closeSheet(); setTimeout(()=>{ try{ openChatCardGroupSheet(); }catch(e){} },120); return; }
       if(k==='checkin'){ closeSheet(); setTimeout(openCheckinNow,80); return; }
       if(k==='read'){ markMineRead(); toast('已标记'); }
-      if(k==='wall'){ closeSheet(); setTimeout(()=>pickImage(url=>{ S.settings.chatBg=url; save(); renderChat(); if(typeof dyApplyWall==='function') dyApplyWall(); if(typeof dyWallTip==='function') dyWallTip(); toast('壁纸已更换'); },1400),60); return; }
-      if(k==='wallreset'){ S.settings.chatBg=''; save(); renderChat(); if(typeof dyApplyWall==='function') dyApplyWall(); if(typeof dyWallTip==='function') dyWallTip(); toast('已恢复默认壁纸'); }
+      if(k==='wall'){ closeSheet(); setTimeout(()=>pickImage(url=>{ S.settings.chatBg=url; try{ const dy=dyS(); dy.wallUrl=url; dy.wall='custom'; }catch(e){} saveNow(); renderChat(); if(typeof dyApplyWall==='function') dyApplyWall(); if(typeof dyWallTip==='function') dyWallTip(); toast('壁纸已更换'); },1400),60); return; }
+      if(k==='wallreset'){ S.settings.chatBg=''; try{ const dy=dyS(); dy.wall='snow'; dy.wallUrl=''; }catch(e){} saveNow(); renderChat(); if(typeof dyApplyWall==='function') dyApplyWall(); if(typeof dyWallTip==='function') dyWallTip(); toast('已恢复默认壁纸'); }
       if(k==='clear'){
         confirmSheet('清空全部消息？',()=>{ S.messages=[]; save(); renderChat(); });
         return;
@@ -6867,22 +6960,112 @@ $('#chatMenu').addEventListener('click',openChatMenu);
 /* ============ 通知 / 音效 ============ */
 function notify(m){
   if(!S.settings.notifyOn) return;
-  if(!('Notification' in window) || Notification.permission!=='granted') return;
-  if(document.visibilityState==='visible' && currentApp==='chat') return;
   const mem=memberOf(m.sender);
   const title=S.settings.groupOn&&mem?mem.name:(S.settings.partnerName||'消息');
-  try{ new Notification(title,{body:m.text,silent:true,tag:'xinxia'}); }catch(e){}
+  const body=String((m&&m.text)||'');
+  /* APK：走系统通知栏（WebView 没有 Notification 接口） */
+  if(window.AirsNative&&typeof AirsNative.notify==='function'){
+    /* 只有真人在聊天页里看着的时候不打扰；切到后台(失焦)照样推 */
+    if(document.visibilityState==='visible'&&document.hasFocus()&&currentApp==='chat') return;
+    try{ AirsNative.notify(title,body); }catch(e){}
+    return;
+  }
+  if(!('Notification' in window) || Notification.permission!=='granted') return;
+  if(document.visibilityState==='visible' && currentApp==='chat') return;
+  try{ new Notification(title,{body, silent:true, tag:'xinxia'}); }catch(e){}
 }
-/* ---------- 后台保活：屏幕常亮 + 静音音频 + 系统通知 ---------- */
-let _kaAudio=null, _kaLock=null, _kaBoot=false, _kaCtx=null, _kaOsc=null, _kaGain=null, _kaWorker=null, _kaUrl='';
-/* 极低音量振荡器：让浏览器认为页面在播放音频，后台不会被完全冻结 */
+/* ---------- 后台保活：屏幕常亮 + 30 分钟静音音频 + 系统通知 ---------- */
+let _kaAudio=null, _kaLock=null, _kaBoot=false, _kaCtx=null, _kaOsc=null, _kaGain=null, _kaWorker=null, _kaUrl='', _kaSilentUrl='', _kaGesture=false;
+const KA_SILENT_MIN=30;   /* 静音音频时长：30 分钟，循环播放 */
+/* 现造一段 30 分钟的静音 WAV（8kHz / 8bit 单声道，约 14MB，只在内存里，不进网页文件） */
+function kaSilentUrl(){
+  if(_kaSilentUrl) return _kaSilentUrl;
+  try{
+    const rate=8000, secs=KA_SILENT_MIN*60, bytes=rate*secs;
+    const buf=new ArrayBuffer(44+bytes), v=new DataView(buf);
+    const w=(o,s)=>{ for(let i=0;i<s.length;i++) v.setUint8(o+i,s.charCodeAt(i)); };
+    w(0,'RIFF'); v.setUint32(4,36+bytes,true); w(8,'WAVE'); w(12,'fmt ');
+    v.setUint32(16,16,true); v.setUint16(20,1,true); v.setUint16(22,1,true);
+    v.setUint32(24,rate,true); v.setUint32(28,rate,true);
+    v.setUint16(32,1,true); v.setUint16(34,8,true);
+    w(36,'data'); v.setUint32(40,bytes,true);
+    new Uint8Array(buf,44).fill(128);   /* 8bit PCM 的静音电平 */
+    _kaSilentUrl=URL.createObjectURL(new Blob([buf],{type:'audio/wav'}));
+  }catch(e){ _kaSilentUrl=''; }
+  return _kaSilentUrl;
+}
+function kaPlayAudio(){
+  if(!_kaAudio) return;
+  try{
+    const p=_kaAudio.play();
+    if(p&&p.catch) p.catch(()=>{});
+  }catch(e){}
+}
+/* 锁屏 / 通知栏的播放卡片：占住系统的媒体播放位，系统就不会当它是空闲网页去回收 */
+function kaArtwork(){
+  try{
+    const a=S.settings&&S.settings.partnerAvatar;
+    if(a&&/^data:image\//i.test(a)) return [{src:a,sizes:'512x512',type:(a.match(/^data:(image\/[a-z+]+)/i)||[])[1]||'image/png'}];
+    const link=document.querySelector('link[rel="apple-touch-icon"],link[rel="icon"]');
+    if(link&&link.href) return [{src:link.href,sizes:'512x512',type:'image/png'}];
+  }catch(e){}
+  return [];
+}
+function kaMediaSession(on){
+  try{
+    /* APK 里锁屏卡片由前台服务用原生 MediaSession 提供，这里不重复占位 */
+    if(window.AirsNative&&window.AirsNative.startKeepAlive) return;
+    if(!('mediaSession' in navigator)) return;
+    if(!on){
+      try{ navigator.mediaSession.playbackState='none'; }catch(e){}
+      try{ navigator.mediaSession.metadata=null; }catch(e){}
+      return;
+    }
+    try{
+      if(window.MediaMetadata){
+        navigator.mediaSession.metadata=new MediaMetadata({
+          title:'Airs · 后台运行中',
+          artist:(S.settings.partnerName||'梦角')+'在陪你',
+          album:'保持连接',
+          artwork:kaArtwork()
+        });
+      }
+    }catch(e){}
+    navigator.mediaSession.playbackState='playing';
+    /* 锁屏上点播放/暂停/停止都不真停，只是把状态改回播放，避免被系统收回 */
+    const keep=()=>{ try{ kaPlayAudio(); navigator.mediaSession.playbackState='playing'; }catch(e){} };
+    ['play','pause','stop','seekbackward','seekforward','nexttrack','previoustrack'].forEach(k=>{
+      try{ navigator.mediaSession.setActionHandler(k,keep); }catch(e){}
+    });
+    try{
+      const d=(_kaAudio&&isFinite(_kaAudio.duration)&&_kaAudio.duration>0)?_kaAudio.duration:(KA_SILENT_MIN*60);
+      const pos=Math.min(_kaAudio?_kaAudio.currentTime||0:0,d-1);
+      navigator.mediaSession.setPositionState({duration:d,position:pos,playbackRate:1});
+    }catch(e){}
+  }catch(e){}
+}
+/* 极低音量振荡器 + 30 分钟静音音频：让浏览器/系统认为页面一直在播声音，后台不被冻结 */
 function startKeepAliveAudio(){
   try{
     if(!_kaAudio){
-      _kaAudio=new Audio('data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=');
-      _kaAudio.loop=true; _kaAudio.volume=0.01; _kaAudio.setAttribute('playsinline','');
+      const u=kaSilentUrl()||'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=';
+      _kaAudio=new Audio(u);
+      _kaAudio.loop=true; _kaAudio.volume=0.02;
+      _kaAudio.setAttribute('playsinline','');
+      _kaAudio.setAttribute('webkit-playsinline','');
+      _kaAudio.preload='auto';
+      /* 万一循环没接上，播完自动从头再来 */
+      _kaAudio.addEventListener('ended',kaPlayAudio);
     }
-    const p=_kaAudio.play(); if(p&&p.catch) p.catch(()=>{});
+    kaPlayAudio();
+    kaMediaSession(true);
+    /* 手机端自动播放常被拦：等用户第一次碰屏幕再补一次 */
+    if(!_kaGesture){
+      _kaGesture=true;
+      const unlock=()=>{ try{ if(S.settings&&S.settings.keepAlive) kaPlayAudio(); }catch(e){} };
+      document.addEventListener('pointerdown',unlock,{passive:true});
+      document.addEventListener('touchstart',unlock,{passive:true});
+    }
   }catch(e){}
   try{
     if(!_kaCtx){ const AC=window.AudioContext||window.webkitAudioContext; if(AC) _kaCtx=new AC(); }
@@ -6904,23 +7087,58 @@ function startKeepAliveWorker(){
   if(_kaWorker) return;
   try{
     const code="setInterval(function(){postMessage(1)},1000);";
-    _kaUrl=URL.createObjectURL(new Blob([code],{type:'text/javascript'}));
+    _kaUrl=_kaUrl||URL.createObjectURL(new Blob([code],{type:'text/javascript'}));
     _kaWorker=new Worker(_kaUrl);
     _kaWorker.onmessage=()=>{ if(!S.settings.keepAlive) return; flushMissedActive(3); };
+    _kaWorker.onerror=()=>{ try{ _kaWorker.terminate(); }catch(e){} _kaWorker=null; };
   }catch(e){ _kaWorker=null; }
+}
+/* APK 原生保活：前台服务（网页版没有这个对象，自动跳过） */
+function nativeKeepAlive(on){
+  try{
+    if(!window.AirsNative) return;
+    if(on){ if(AirsNative.startKeepAlive) AirsNative.startKeepAlive(); }
+    else if(AirsNative.stopKeepAlive) AirsNative.stopKeepAlive();
+  }catch(e){}
+}
+/* 守护进程：Worker 被杀 / 音频被暂停 / 屏幕锁被释放，都自动拉回来 */
+let _kaWatch=null;
+function startKeepAliveWatch(){
+  if(_kaWatch) return;
+  _kaWatch=setInterval(()=>{
+    if(!S.settings.keepAlive){ stopKeepAlive(); return; }
+    if(!_kaWorker) startKeepAliveWorker();
+    try{
+      if(!_kaAudio) startKeepAliveAudio();
+      else if(_kaAudio.paused||_kaAudio.ended) kaPlayAudio();
+      /* 顺手把锁屏卡片的时间进度推一下，卡片不会自己消失 */
+      try{
+        if('mediaSession' in navigator&&!(window.AirsNative&&window.AirsNative.startKeepAlive)&&navigator.mediaSession.setPositionState&&_kaAudio&&isFinite(_kaAudio.duration)&&_kaAudio.duration>0){
+          navigator.mediaSession.setPositionState({duration:_kaAudio.duration,position:Math.min(_kaAudio.currentTime||0,_kaAudio.duration-1),playbackRate:1});
+        }
+      }catch(e){}
+    }catch(e){}
+    try{ if(_kaCtx&&_kaCtx.state==='suspended') _kaCtx.resume(); }catch(e){}
+    if(!_kaLock&&document.visibilityState==='visible') requestWakeLock();
+    flushMissedActive(2);
+  },8000);
 }
 async function toggleKeepAlive(silent){
   const on=!!S.settings.keepAlive;
   if(!on){ stopKeepAlive(); if(!silent) toast('已关闭后台保活'); return; }
-  if('Notification' in window && Notification.permission==='default'){
+  if(window.AirsNative&&AirsNative.requestNotifPermission){
+    try{ AirsNative.requestNotifPermission(); }catch(e){}
+  }else if('Notification' in window && Notification.permission==='default'){
     try{ await Notification.requestPermission(); }catch(e){}
   }
+  nativeKeepAlive(true);
   try{ await requestWakeLock(); }catch(e){}
   startKeepAliveAudio();
   startKeepAliveWorker();
+  startKeepAliveWatch();
   flushMissedActive(15);
   if(!silent){
-    const okNote=('Notification' in window)&&Notification.permission==='granted';
+    const okNote=(window.AirsNative&&AirsNative.notify)||(('Notification' in window)&&Notification.permission==='granted');
     toast(okNote?'已开启后台保活':'已保活，但通知权限没给，可能收不到提醒');
   }
 }
@@ -6933,6 +7151,8 @@ async function requestWakeLock(){
   }catch(e){}
 }
 function stopKeepAlive(){
+  try{ if(_kaWatch){ clearInterval(_kaWatch); } }catch(e){}
+  _kaWatch=null;
   try{ if(_kaLock&&_kaLock.release) _kaLock.release(); }catch(e){}
   _kaLock=null;
   try{ if(_kaAudio){ _kaAudio.pause(); } }catch(e){}
@@ -6944,10 +7164,13 @@ function stopKeepAlive(){
   _kaWorker=null;
   try{ if(_kaUrl){ URL.revokeObjectURL(_kaUrl); } }catch(e){}
   _kaUrl='';
+  kaMediaSession(false);
+  nativeKeepAlive(false);
 }
 function onBackToForeground(){
-  if(S.settings.keepAlive) requestWakeLock();
-  if(S.settings.keepAlive) startKeepAliveAudio();
+  if(S.settings.keepAlive){
+    requestWakeLock(); startKeepAliveAudio(); startKeepAliveWorker(); startKeepAliveWatch(); nativeKeepAlive(true);
+  }
   flushMissedActive(15);
 }
 document.addEventListener('visibilitychange',()=>{
@@ -7065,13 +7288,67 @@ document.getElementById('banner').addEventListener('click',()=>{
 });
 
 let actx=null;
+/* 音效本体（整段 dataURL）体积大，放 IndexedDB，主存档里只留 id，
+   这样存档不会被音效撑爆（也正是以前「存储已满」的主因） */
+const SND_CACHE={};
+function sndCount(st){
+  const a=Array.isArray(st.soundIds)?st.soundIds.length:0;
+  const b=Array.isArray(st.soundList)?st.soundList.length:0;
+  return a+b;
+}
+async function sndWarm(){
+  const ids=(S.settings&&Array.isArray(S.settings.soundIds))?S.settings.soundIds:[];
+  for(const id of ids){
+    if(!id||SND_CACHE[id]) continue;
+    try{ const d=await idb.get('snd:'+id); if(d) SND_CACHE[id]=d; }catch(e){}
+  }
+}
+async function sndMigrate(){
+  const st=S.settings;
+  if(!Array.isArray(st.soundIds)) st.soundIds=[];
+  const legacy=Array.isArray(st.soundList)?st.soundList.slice():[];
+  if(!legacy.length) return;
+  let moved=0;
+  for(let i=0;i<legacy.length;i++){
+    const v=legacy[i];
+    if(!v||typeof v!=='string'){ moved++; continue; }
+    const id='s'+Date.now().toString(36)+i+Math.random().toString(36).slice(2,6);
+    try{
+      await idb.set('snd:'+id,v);
+      SND_CACHE[id]=v; st.soundIds.push(id); moved++;
+    }catch(e){ break; }
+  }
+  if(moved){ st.soundList=st.soundList.slice(moved); save(); }
+}
+async function sndAdd(url){
+  const st=S.settings;
+  if(!Array.isArray(st.soundIds)) st.soundIds=[];
+  const id='s'+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+  SND_CACHE[id]=url;
+  st.soundIds.push(id);
+  try{
+    await idb.set('snd:'+id,url);
+  }catch(e){
+    /* IndexedDB 不可用（部分 APK 环境）：退回整段存进存档，原生文件存储仍存得下 */
+    st.soundIds.pop();
+    if(!Array.isArray(st.soundList)) st.soundList=[];
+    st.soundList.push(url);
+  }
+  save(); try{ syncBehav(); }catch(e){}
+}
 function playSound(){
   const st=S.settings;
   if(!st.soundOn) return;
+  const ids=Array.isArray(st.soundIds)?st.soundIds:[];
+  const legacy=Array.isArray(st.soundList)?st.soundList:[];
   let src='';
-  if(st.soundRandom && st.soundList.length) src=pick(st.soundList);
+  if(st.soundRandom && (ids.length||legacy.length)){
+    if(ids.length){ const id=pick(ids); src=(id&&SND_CACHE[id])||''; if(!src){ sndWarm().then(()=>{}); } }
+    if(!src && legacy.length) src=pick(legacy);
+  }
   else if(st.soundUrl) src=st.soundUrl;
-  else if(st.soundList.length) src=st.soundList[0];
+  else if(ids.length) src=SND_CACHE[ids[0]]||'';
+  if(!src && legacy.length) src=legacy[0];
   if(src){
     try{ const a=new Audio(src); a.volume=.65; a.play().catch(()=>{}); return; }catch(e){}
   }
@@ -7733,7 +8010,7 @@ function syncBehav(){
     if(type==='switch') el.checked=!!st[k];
     else el.value=st[k]!=null?st[k]:'';
   });
-  $('#sndCount').textContent=(st.soundList.length||(st.soundUrl?1:0))+' 个';
+  $('#sndCount').textContent=(sndCount(st)||(st.soundUrl?1:0))+' 个';
   replySumText();
 }
 function initForms(){
@@ -7814,16 +8091,17 @@ function afterSetting(key){
   if(['showName','showAvatar','showTime','showRead','readText','partnerName','partnerAvatar','myName','myAvatar','groupOn'].includes(key)) renderChat();
   if(['partnerName','partnerAvatar','myName','myAvatar'].includes(key)&&currentApp==='forum') renderForum();
   if(key==='activeOn') scheduleActive();
-  if(key==='notifyOn' && S.settings.notifyOn && 'Notification' in window && Notification.permission==='default'){
-    Notification.requestPermission();
+  if(key==='notifyOn' && S.settings.notifyOn){
+    if(window.AirsNative&&AirsNative.requestNotifPermission){ try{ AirsNative.requestNotifPermission(); }catch(e){} }
+    else if('Notification' in window && Notification.permission==='default'){ Notification.requestPermission(); }
   }
   if(key==='keepAlive') toggleKeepAlive();
   if(key==='soundRandom'||key==='soundOn') syncBehav();
 }
 $('#bgPick').addEventListener('click',()=>pickImage(url=>{
-  S.settings.chatBg=url; save(); renderChat(); toast('背景已更新');
+  S.settings.chatBg=url; try{ const dy=dyS(); dy.wallUrl=url; dy.wall='custom'; }catch(e){} saveNow(); renderChat(); toast('背景已更新');
 },1400));
-$('#bgClear').addEventListener('click',()=>{ S.settings.chatBg=''; save(); renderChat(); });
+$('#bgClear').addEventListener('click',()=>{ S.settings.chatBg=''; try{ const dy=dyS(); dy.wall='snow'; dy.wallUrl=''; }catch(e){} saveNow(); renderChat(); });
 $('#avaPick').addEventListener('click',()=>pickImage(url=>{
   S.settings.partnerAvatar=url; save(); renderChat(); toast('头像已更新');
 },320));
@@ -7859,16 +8137,25 @@ $('#fontFileClear').addEventListener('click',()=>{
   save(); applyStyle(); syncStyle();
 });
 $('#sndPick').addEventListener('click',()=>$('#fileSnd').click());
-$('#sndClear').addEventListener('click',()=>{ S.settings.soundUrl=''; S.settings.soundList=[]; save(); syncBehav(); });
+$('#sndClear').addEventListener('click',()=>{
+  const st=S.settings;
+  (Array.isArray(st.soundIds)?st.soundIds:[]).forEach(id=>{ try{ idb.del('snd:'+id); }catch(e){} });
+  st.soundIds=[]; st.soundUrl=''; st.soundList=[];
+  save(); syncBehav();
+});
 $('#sndTest').addEventListener('click',()=>playSound());
 
 $('#fileSnd').addEventListener('change',e=>{
   const f=e.target.files[0]; if(!f) return;
+  const name=String(f.name||'');
+  const okType=/^audio\//i.test(String(f.type||''))||/\.(mp3|m4a|aac|wav|ogg|oga|opus|flac|amr|wma|3gp|ape)$/i.test(name);
+  if(!okType){ toast('这不是音频文件，换一个试试'); e.target.value=''; return; }
+  if(f.size>24*1024*1024){ toast('音效文件请控制在 24MB 以内'); e.target.value=''; return; }
   const r=new FileReader();
   r.onload=()=>{
-    S.settings.soundList.push(r.result);
-    save(); syncBehav(); toast('已添加音效');
+    sndAdd(String(r.result||'')).then(()=>toast('已添加音效')).catch(()=>toast('音效添加失败'));
   };
+  r.onerror=()=>toast('读取失败，换个文件试试');
   r.readAsDataURL(f);
   e.target.value='';
 });
@@ -8030,19 +8317,21 @@ $('#clearMsgs').addEventListener('click',()=>{
 });
 const _rbBtn=$('#restoreBak');
 if(_rbBtn) _rbBtn.addEventListener('click',()=>{
-  let has=false;
-  try{ has=!!localStorage.getItem(BAK); }catch(e){}
-  if(!has){ toast('还没有备份'); return; }
+  let raw='';
+  try{ raw=localStorage.getItem(BAK)||''; }catch(e){}
+  if(!raw) raw=natLoadBackup();
+  if(!raw){ toast('还没有备份'); return; }
   confirmSheet('用上一版备份覆盖当前数据？',()=>{
-    try{ localStorage.setItem(KEY,localStorage.getItem(BAK)); }catch(e){ toast('恢复失败'); return; }
-    S=load(); boot(); toast('已恢复');
+    try{ localStorage.setItem(KEY,raw); }catch(e){}
+    S=load(raw); boot(); saveNow(); toast('已恢复');
   },true);
 });
 $('#resetAll').addEventListener('click',()=>{
   confirmSheet('重置所有数据？',()=>{
-    localStorage.removeItem(KEY);
+    try{ localStorage.removeItem(KEY); }catch(e){}
     try{ localStorage.removeItem(TS_KEY); }catch(e){}
-    S=seed(); save();
+    natClear();
+    S=seed(); saveNow();
     /* 重置后把自动备份也清掉，免得下次空白启动又把旧数据捞回来 */
     try{ idb.snapList().then(list=>list.forEach(s=>idb.snapDel(s.ts))); }catch(e){}
     C={group:'__all',q:'',mode:false,sel:new Set(),sort:'new',scope:'common'};
@@ -9414,7 +9703,11 @@ window.addEventListener('load',()=>{
   playSplash();
 });
 document.addEventListener('visibilitychange',()=>{
-  if(document.visibilityState==='visible'){ tickClock(); if(typeof lateTick==='function') lateTick(); }
+  if(document.visibilityState==='visible'){
+    tickClock(); if(typeof lateTick==='function') lateTick();
+    /* 从后台回来时把某音壁纸按存档重新贴一次，避免画面回到默认壁纸 */
+    try{ const l=document.getElementById('app-douyin'); if(l&&l.classList.contains('on')&&typeof dyApplyWall==='function') dyApplyWall(); }catch(e){}
+  }
 });
 
 /* ============ 某音 ============ */
@@ -9435,6 +9728,8 @@ function dyS(){
     wall:'snow',wallUrl:'',bubble:DY_BUB[0],msgs:null,backup:null,voice:false,sparkType:''};
   Object.keys(def).forEach(k=>{ if(d[k]===undefined) d[k]=def[k]; });
   /* 火花天数不再存在全局配置里（见 dySpkOf：按会话各自保存），旧字段只留作迁移 */
+  /* 老存档：三点菜单/外观里设过聊天壁纸，但某音这边没记成自定义，补一次 */
+  if(d.bgSync!==1){ d.bgSync=1; if(!d.wallUrl && st.chatBg && (d.wall==='snow'||d.wall===undefined)){ d.wallUrl=st.chatBg; d.wall='custom'; } }
   /* 去掉旧版红/紫/绿气泡，旧存档回落到默认我方蓝 */
   if(DY_BUB.indexOf(d.bubble)<0) d.bubble=DY_BUB[0];
   if(!Array.isArray(d.msgs)) d.msgs=[];
@@ -9526,8 +9821,12 @@ function dyThemeSync(){
 }
 function dyApplyWall(){
   const d=dyS(), el=$('#dyBg'); if(!el) return;
+  /* 小方格选的是内置壁纸就以内置为准，别再被旧的三点菜单壁纸(chatBg)盖回去 */
+  const wall=(typeof d.wall==='string'&&(d.wall==='custom'||DY_WALLS[d.wall]))?d.wall:'snow';
   const cb=(S.settings&&S.settings.chatBg)||'';
-  const url=cb||((d.wall==='custom'&&d.wallUrl)?d.wallUrl:dyWall(d.wall));
+  let url='';
+  if(wall==='custom') url=d.wallUrl||cb||dyWall('snow');
+  else url=dyWall(wall);
   el.style.backgroundImage=`url("${url}")`;
   dyThemeSync();
 }
@@ -9859,11 +10158,11 @@ function dyWallSheet(){
     <div class="sheet-acts"><button class="btn ghost" id="dyWallUp">上传图片</button><button class="btn" data-close>完成</button></div>`,()=>{
     $$('#sheet [data-dywall]').forEach(t=>t.addEventListener('click',()=>{
       const k=t.dataset.dywall;
-      if(d.wall===k) return;
+      /* 就算是当前选中的那格也照样重新应用一次：背景被别处改过时点一下就能回到这一格 */
       d.wall=k;
       /* 内置壁纸要能盖过三点菜单设的壁纸；自定义壁纸两边共用 */
       S.settings.chatBg=(k==='custom'&&d.wallUrl)?d.wallUrl:'';
-      save(); dyApplyWall(); dyWallTip();
+      saveNow(); dyApplyWall(); dyWallTip();
       $$('#sheet [data-dywall]').forEach(x=>x.classList.toggle('on',x===t));
     }));
     const up=$('#dyWallUp'); if(up) up.addEventListener('click',dyUploadWall);
