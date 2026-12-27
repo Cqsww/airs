@@ -2979,6 +2979,33 @@ function seed(){
 }
 let _saveTimer=null, _savePending=false, _quotaWarn=false, _storageReady=false;
 let _lastSaved='', _natBakAt=0;
+/* 浏览器给「单个网站」的 localStorage 只有约 5MB（跟手机容量无关，手机还剩几十 GB 也一样会报满）；
+   APK 的 file:///android_asset 来源更常见——直接一行都写不进去。
+   启动时先探一次真实可用量，写不进就整个会话都不再碰 localStorage：
+   数据交给 IndexedDB 与 APK 原生存档，也就不用每次保存失败、每次冷启动都误报「存储已满」。 */
+let LS_CAP=0, _lsProbed=false, _lsDead=false, _lsSilent=false, _lsSkipForce=false, _trimKeep=40;
+function probeLocalStorage(){
+  if(_lsProbed) return LS_CAP;
+  _lsProbed=true;
+  let cap=0, canWrite=false;
+  try{
+    const k='__airs_ls_probe__';
+    const put=n=>{ try{ localStorage.setItem(k,new Array(n+1).join('x')); return true; }catch(e){ return false; } };
+    try{ localStorage.removeItem(k); }catch(_){}
+    if(put(1024)){
+      canWrite=true; cap=1024;
+      /* 从小往大试：localStorage 已经装了东西时只剩一点空间，照样能量出真实可写量，
+         不会因为「连 64KB 都塞不下」就被误判成整套本地存储不能用 */
+      const steps=[8*1024,32*1024,128*1024,512*1024,1024*1024,2048*1024,3200*1024];
+      for(let i=0;i<steps.length;i++){ if(put(steps[i])) cap=steps[i]; else break; }
+    }
+    try{ localStorage.removeItem(k); }catch(_){}
+  }catch(e){ canWrite=false; cap=0; }
+  LS_CAP=cap;
+  _lsDead=!canWrite;             /* 连 1KB 都写不进才算「环境禁写」；接近满只是容量小 */
+  _lsSilent=_lsDead;
+  return cap;
+}
 /* ============ APK 原生文件存储 ============
    APK 里页面跑在 file:///android_asset/index.html，属于「不透明来源」：
    localStorage 常常直接抛异常（以前被统统当成「存储已满」误报），
@@ -3029,18 +3056,19 @@ function storeJSON(){ try{ return JSON.stringify(S); }catch(e){ return ''; } }
    超过阈值时改存「精简快照」：每聊天只留最近 40 条，完整数据交给 IndexedDB / 原生文件。
    这样启动还是秒开，容量跟着数据库/手机存储走，不会再满。 */
 const LS_SOFT_LIMIT=1200000;
-function trimSnapshot(){
+function trimSnapshot(keep){
+  keep=Math.max(4,Number(keep)||Number(_trimKeep)||40);
   try{
     const o={};
     for(const k in S) o[k]=S[k];
     o._trim=1;
     o.chats=(S.chats||[]).map(c=>{
       const n={}; for(const k2 in c) n[k2]=c[k2];
-      n.msgs=(c.msgs||[]).slice(-40);
+      n.msgs=(c.msgs||[]).slice(-keep);
       return n;
     });
     const ac=(S.chats||[]).find(c=>c.id===S.activeChat)||(S.chats||[])[0];
-    o.messages=(ac&&ac.msgs)?ac.msgs.slice(-40):[];
+    o.messages=(ac&&ac.msgs)?ac.msgs.slice(-keep):[];
     o.stickers=(S.stickers||[]).map(t=>t&&t.key?{id:t.id,key:t.key}:{id:t&&t.id,key:t&&t.key,src:''});
     return JSON.stringify(o);
   }catch(e){ return ''; }
@@ -3062,7 +3090,11 @@ function saveNow(){
   let locOk=false, lastErr=null;
   let lsJson=json;
   if(json.length>LS_SOFT_LIMIT){ lsJson=trimSnapshot()||json; }
-  try{
+  const cap=probeLocalStorage();
+  /* 快照比这个环境能装下的还大：干脆不写，别每次都撞一次异常、拖慢保存 */
+  const lsSkip=_lsDead || _lsSkipForce || (cap>0 && lsJson.length>cap*0.92);
+  if(lsSkip) _lsSilent=true;   /* 本地快照用不上：启动对账的提示也一并静音 */
+  if(!lsSkip) try{
     const prev=localStorage.getItem(KEY);
     if(prev&&prev.length>200&&prev.length<1800000&&json.length<=LS_SOFT_LIMIT){ try{ localStorage.setItem(BAK,prev); }catch(_){ } }
     localStorage.setItem(KEY,lsJson);
@@ -3075,16 +3107,28 @@ function saveNow(){
         localStorage.removeItem(BAK); localStorage.removeItem(CORRUPT);
         localStorage.setItem(KEY,(json.length>LS_SOFT_LIMIT?(trimSnapshot()||json):json));
         locOk=true; _quotaWarn=false;
-      }catch(e2){ lastErr=e2; }
+      }catch(e2){
+        lastErr=e2;
+        /* 还塞不下：换个更小的快照（每聊天 8 条）先占着，下次启动照样秒开；
+           完整记录一直在本地数据库 / 原生存档里，一条都不少 */
+        try{
+          const tiny=trimSnapshot(8);
+          localStorage.removeItem(BAK); localStorage.removeItem(CORRUPT);
+          if(tiny&&tiny.length<lsJson.length){
+            localStorage.setItem(KEY,tiny);
+            _trimKeep=8; locOk=true; _quotaWarn=false;
+          }
+        }catch(e3){
+          lastErr=e3;
+          /* 真的写不进：这个会话不再碰本地快照，也不弹任何「存储已满」吓人，数据仍在数据库里 */
+          _lsSkipForce=true; _lsSilent=true;
+        }
+      }
     }
   }
-  /* 只有「真配额不足、且原生也存不下」才提示；file:// 被禁写不再误报 */
-  if(!locOk && isQuotaErr(lastErr) && !natOk && !_quotaWarn){
-    _quotaWarn=true;
-    setTimeout(()=>toast('本地存储已满：数据已改存到本地数据库'),60);
-  }
-  /* 时间戳单独写：主键写失败时也要留下「最后保存时间」，重启对账才判得准新旧 */
-  try{ localStorage.setItem(TS_KEY,String(ts)); }catch(_){ }
+  /* 时间戳只在快照真写进去时才更新：否则时间戳会「跑得比内容新」，
+     重启对账就会拿旧快照当最新版，把数据库里的完整记录当成旧数据 */
+  if(locOk){ try{ localStorage.setItem(TS_KEY,String(ts)); }catch(_){ } }
   storeToDb(json,ts);
 }
 /* 高频改动合并成一次写入，避免每次点按都整包序列化 */
@@ -3223,12 +3267,13 @@ async function reconcileStore(){
   }
   /* 1c. 本地只是「精简快照」：数据库那份才是完整的，直接用数据库的 */
   if(localTrim && dbD && hasRealData(dbD)){
-    adoptState(rec.json,dbTs,'已同步完整备份');
+    /* 本地只是 40 条精简快照，数据库里那份才是全量：静默替换，别每次启动都弹一句 */
+    adoptState(rec.json,dbTs,'');
     return;
   }
-  /* 2. 数据库那份更新，且有真实内容：以数据库为准 */
-  if(dbTs>localTs+1500 && hasRealData(dbD)){
-    adoptState(rec.json,dbTs,'已同步最新的本地备份');
+  /* 2. 数据库那份更新（或明显比本地快照完整），且有真实内容：以数据库为准 */
+  if((dbTs>localTs+1500 || rec.json.length>(String(localRaw||'').length*3+1024)) && hasRealData(dbD)){
+    adoptState(rec.json,dbTs,'');
     return;
   }
   /* 3. 本地这份更新：补写进数据库（精简快照不反写，免得把完整记录清成 40 条） */
@@ -3238,14 +3283,23 @@ async function reconcileStore(){
 }
 /* 启动流程里的存储收尾：先对账，再允许写盘 */
 async function storageBoot(){
+  /* 先探本地快照到底能不能写：不能写就别让对账去弹「已同步…」，一进去就弹提示最烦人 */
+  try{ probeLocalStorage(); }catch(e){}
   /* IndexedDB 在 APK 的 file:// 来源上可能既不成功也不报错地挂住，
      所以给对账一个上限，超时也照常开启保存，绝不让写盘一直卡住 */
   try{ await Promise.race([reconcileStore(), new Promise(r=>setTimeout(r,1800))]); }catch(e){}
   _storageReady=true;
   if(_savePending){ saveNow(); }
   else {
-    try{ natSave(storeJSON(),Date.now()); }catch(e){}
-    try{ await idb.setKV(DB_KEY,{json:storeJSON(),ts:Number(localStorage.getItem(TS_KEY)||0)||Date.now()}); }catch(e){}
+    /* 手里这份是空壳（本地快照读不出来、对账也没接上数据库）时，
+       绝不能把它当成「最新状态」写进数据库，否则完整记录会被一行空数据盖掉 */
+    const json=storeJSON();
+    let keep=true;
+    try{ keep=hasRealData(JSON.parse(json)); }catch(e){ keep=false; }
+    if(keep){
+      try{ natSave(json,Date.now()); }catch(e){}
+      try{ await idb.setKV(DB_KEY,{json,ts:Number(localStorage.getItem(TS_KEY)||0)||Date.now()}); }catch(e){}
+    }
   }
   /* 老存档里的音效是整段 dataURL，搬到 IndexedDB 去，别挤占主存储 */
   try{ sndMigrate().then(()=>{ sndWarm(); try{ syncBehav(); }catch(e){} }); }catch(e){}
@@ -3260,7 +3314,7 @@ function adoptState(json,ts,msg){
     localStorage.setItem(TS_KEY,String(ts||Date.now()));
   }catch(e){}
   try{ boot(); renderHome(); renderChips(); renderCards(); }catch(e){}
-  if(msg){ try{ toast(msg); }catch(e){} }
+  if(msg && !_lsSilent){ try{ toast(msg); }catch(e){} }
 }
 /* 请求系统持久化，避免长期不用被回收 */
 let persistState='unknown';
