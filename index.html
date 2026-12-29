@@ -2710,8 +2710,8 @@ input[type="color"]::-moz-color-swatch{border:0;border-radius:9px;}
   </div>
   <div class="mask" id="mask"><div class="sheet" id="sheet"></div></div>
   <div class="toast" id="toast"></div>
-  <input type="file" id="fileImg" accept="image/*" hidden>
-  <input type="file" id="fileStk" accept="image/*" multiple hidden>
+  <input type="file" id="fileImg" accept="image/*,.png,.jpg,.jpeg,.gif,.webp,.bmp,.avif,.heic,.heif" hidden>
+  <input type="file" id="fileStk" accept="image/*,.png,.jpg,.jpeg,.gif,.webp,.bmp,.avif,.heic,.heif" multiple hidden>
   <input type="file" id="fileVid" accept="video/*" hidden>
   <input type="file" id="fileJson" accept=".json,application/json,text/plain,text/*" hidden>
   <input type="file" id="fileTxt" accept=".txt,text/plain" hidden>
@@ -5682,25 +5682,36 @@ function addEmojiChars(str){
   if(!added){ toast('已经在里面了'); return; }
   save(); paintEmoPanel(); toast('已添加 '+added+' 个');
 }
-function readStickerFile(file){
+/* 兜底压缩：只在 IndexedDB 写不进去时用一次，保证大图也能收下 */
+function shrinkDataUrl(src,max,q){
   return new Promise(resolve=>{
-    if(!file||!/^image\//.test(file.type)||file.size>1200*1024) return resolve(null);
-    const isGif=/gif|webp/i.test(file.type)||/\.(gif|webp)$/i.test(file.name||'');
-    const r=new FileReader();
-    r.onload=()=>{
-      if(isGif) return resolve(r.result);   // 动图原样保留，才能留住动画
+    try{
+      const wantPng=/^data:image\/(png|webp|gif)/i.test(src||'');
       const img=new Image();
       img.onload=()=>{
-        const sc=Math.min(1,200/Math.max(img.width,img.height));
-        const cv=document.createElement('canvas');
-        cv.width=Math.max(1,Math.round(img.width*sc));
-        cv.height=Math.max(1,Math.round(img.height*sc));
-        cv.getContext('2d').drawImage(img,0,0,cv.width,cv.height);
-        resolve(cv.toDataURL('image/png'));   // PNG 画布，保留透明底
+        try{
+          const sc=Math.min(1,(max||900)/Math.max(img.width||1,img.height||1));
+          const cv=document.createElement('canvas');
+          cv.width=Math.max(1,Math.round((img.width||1)*sc));
+          cv.height=Math.max(1,Math.round((img.height||1)*sc));
+          cv.getContext('2d').drawImage(img,0,0,cv.width,cv.height);
+          resolve(cv.toDataURL(wantPng?'image/png':'image/jpeg',q||0.8));
+        }catch(e){ resolve(''); }
       };
-      img.onerror=()=>resolve(null);
-      img.src=r.result;
-    };
+      img.onerror=()=>resolve('');
+      img.src=src;
+    }catch(e){ resolve(''); }
+  });
+}
+function readStickerFile(file){
+  return new Promise(resolve=>{
+    if(!file) return resolve(null);
+    const isImg=/^image\//.test(file.type)||/\.(png|jpe?g|gif|webp|bmp|avif|heic|heif)$/i.test(file.name||'');
+    if(!isImg) return resolve(null);
+    /* 表情包/贴纸不设任何体积上限：gif、webp 动图、几 MB 的大图都原样收下，
+       既不能压成一帧把动画弄没，也不能缩图把清晰度弄没 */
+    const r=new FileReader();
+    r.onload=()=>resolve(r.result);   // 原封不动地存原始数据
     r.onerror=()=>resolve(null);
     r.readAsDataURL(file);
   });
@@ -5714,7 +5725,12 @@ async function addStickerFiles(files){
     if(!src){ bad++; continue; }
     const id='s_'+uid();
     const okIdb=await stkPut(id,src);
-    S.stickers.push(okIdb?{id,key:stkKey(id)}:{id,src});
+    /* 数据库没写进去、又不能把几 MB 的图塞进快照时：就地压一次再收下，绝不因为"太大"拒绝 */
+    let finalSrc=src;
+    if(!okIdb && src.length>900*1024){
+      finalSrc=await shrinkDataUrl(src,900,0.8)||src;
+    }
+    S.stickers.push(okIdb?{id,key:stkKey(id)}:{id,src:finalSrc});
     try{ save(); added++; }catch(e){ S.stickers.pop(); full++; }
   }
   paintEmoPanel();
@@ -7200,27 +7216,60 @@ function notify(m){
   }
   /* 每个会话一个通知位：新消息顶掉旧的那条并重新提醒，不会因为同一个 tag 把通知"吃掉" */
   const tag='airs-'+(m&&m.cid?m.cid:(S.activeChat||'main'));
+  const opt={body:body,tag:tag,renotify:true,icon:notifIcon(),badge:notifIcon(),silent:false};
   let ok=false;
-  if('Notification' in window && Notification.permission==='granted'){
+  /* 手机浏览器（Chrome/华为/小米/QQ/微信内置）基本都在这里抛 TypeError：
+     Notification() 构造器在移动端不支持，必须先有 service worker 用 showNotification */
+  if(!_nDead && 'Notification' in window && Notification.permission==='granted'){
     try{
-      const n=new Notification(title,{body:body,tag:tag,renotify:true,icon:notifIcon(),badge:notifIcon(),silent:false,timestamp:Date.now()});
+      const n=new Notification(title,Object.assign({timestamp:Date.now()},opt));
       n.onclick=function(){ try{ notifTap(m); }catch(e){} try{ n.close(); }catch(e){} };
       ok=true;
-    }catch(e){ ok=false; }
+    }catch(e){ _nDead=true; ok=false; }
   }
-  /* 少数手机浏览器不允许直接 new Notification：退到 Service Worker 通知通道 */
-  if(!ok){
+  if(!ok && _swReg){
     try{
-      if(navigator.serviceWorker&&navigator.serviceWorker.ready){
-        navigator.serviceWorker.ready.then(function(r){
-          if(r&&r.showNotification){
-            r.showNotification(title,{body:body,tag:tag,renotify:true,icon:notifIcon(),badge:notifIcon(),silent:false}).catch(function(){});
-          }
-        }).catch(function(){});
-      }
+      _swReg.showNotification(title,opt).then(function(){ _nSwOK=true; }).catch(function(){});
+      ok=!!_nSwOK;
     }catch(e){}
   }
+  /* 真弹不出来（移动端浏览器限制 / 没装 SW / 权限被拒）：震动 + 提示音 + 站内横幅，别让消息悄无声息 */
+  if(!ok) fallbackAlert(m);
 }
+let _nDead=false, _nHinted=false, _swReg=null, _nSwOK=false;
+function fallbackAlert(m){
+  try{ if(navigator.vibrate) navigator.vibrate([130,70,130]); }catch(e){}
+  try{ playSound(); }catch(e){}
+  try{ popHint(m); }catch(e){}
+  try{
+    document.title='● '+(S.settings.partnerName||'Airs')+' 新消息';
+    setTimeout(function(){ try{ document.title='Airs'; }catch(e){} },6000);
+  }catch(e){}
+  if(!_nHinted){
+    _nHinted=true;
+    try{ toast('手机浏览器不允许网页弹系统通知，已用震动+站内提醒代替'); }catch(e){}
+  }
+}
+/* 如果同目录放了 sw.js，就借它走 showNotification —— 这是手机上唯一能弹真通知的网页路子 */
+(function(){
+  try{
+    if(!/^https?:/i.test(location.protocol)) return;
+    if(!('serviceWorker' in navigator)) return;
+    fetch('sw.js',{method:'HEAD'}).then(function(r){
+      if(!r||!r.ok) return;
+      return navigator.serviceWorker.register('sw.js').then(function(reg){
+        _swReg=reg;
+        if(reg.active) return;
+        return new Promise(function(res){
+          const w=reg.installing||reg.waiting;
+          if(!w) return res();
+          w.addEventListener('statechange',function(){ if(w.state==='activated') res(); });
+          setTimeout(res,2500);
+        });
+      });
+    }).catch(function(){});
+  }catch(e){}
+})();
 /* 权限还停在"询问"：用户第一次点屏幕（真手势）时就要下来，否则永远拿不到通知 */
 (function(){
   let asked=false;
@@ -8485,16 +8534,8 @@ function pickImage(cb,max){
         cv.width=Math.round(img.width*scale);
         cv.height=Math.round(img.height*scale);
         cv.getContext('2d').drawImage(img,0,0,cv.width,cv.height);
-        let out=cv.toDataURL('image/jpeg',.82);
-        if(out.length>520*1024){
-          /* 太占地方：先降质量，再降一档尺寸，控制在一张 300KB 上下 */
-          const cv2=document.createElement('canvas');
-          const k=Math.min(1,900/Math.max(cv.width,cv.height));
-          cv2.width=Math.max(1,Math.round(cv.width*k)); cv2.height=Math.max(1,Math.round(cv.height*k));
-          cv2.getContext('2d').drawImage(cv,0,0,cv2.width,cv2.height);
-          out=cv2.toDataURL('image/jpeg',.72);
-          if(out.length>520*1024) out=cv2.toDataURL('image/jpeg',.58);
-        }
+        /* 不再按体积二次压缩：只按像素上限缩放一次，图片多大就多大，不因为"文件太大"降质 */
+        const out=cv.toDataURL('image/jpeg',.86);
         cb(out);
       };
       img.src=r.result;
