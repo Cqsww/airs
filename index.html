@@ -6928,13 +6928,18 @@ function scheduleActive(from){
   pendingActive=(from||Date.now())+rand(lo,hi)*60000;
   S.actNext=pendingActive;
 }
-/* 补齐后台期间本该到达的消息 */
+/* 主动消息投递（离线补发已关闭）
+   只有「刚好到点」的消息才发出去；离开期间错过的那些不再补发，直接丢弃并重新排期。
+   BACKFILL_GRACE 就是允许的迟到窗口：前台每秒巡检、后台心跳都在这之内。 */
+const BACKFILL_GRACE=60000;
 function flushMissedActive(limit){
   const st=S.settings;
   if(!st.activeOn) return 0;
   const pool=cardPool();
   if(!pool.length) return 0;
   const now=Date.now();
+  /* 过点太久 = 那段时间人不在：不补发，重新排下一次 */
+  if(S.actNext && now-S.actNext>BACKFILL_GRACE){ scheduleActive(); return 0; }
   let n=0, last=null;
   while(S.actNext && S.actNext<=now && n<(limit||15)){
     const due=S.actNext;
@@ -7541,7 +7546,7 @@ function startKeepAliveWorker(){
     const code="setInterval(function(){postMessage(1)},1000);";
     _kaUrl=_kaUrl||URL.createObjectURL(new Blob([code],{type:'text/javascript'}));
     _kaWorker=new Worker(_kaUrl);
-    _kaWorker.onmessage=()=>{ if(!S.settings.keepAlive) return; flushMissedActive(3); };
+    _kaWorker.onmessage=()=>{ if(!S.settings.keepAlive) return; flushMissedActive(1); };
     _kaWorker.onerror=()=>{ try{ _kaWorker.terminate(); }catch(e){} _kaWorker=null; };
   }catch(e){ _kaWorker=null; }
 }
@@ -7572,7 +7577,7 @@ function startKeepAliveWatch(){
     }catch(e){}
     try{ if(_kaCtx&&_kaCtx.state==='suspended') _kaCtx.resume(); }catch(e){}
     if(!_kaLock&&document.visibilityState==='visible') requestWakeLock();
-    flushMissedActive(2);
+    flushMissedActive(1);
   },8000);
 }
 async function toggleKeepAlive(silent){
@@ -7588,7 +7593,7 @@ async function toggleKeepAlive(silent){
   startKeepAliveAudio();
   startKeepAliveWorker();
   startKeepAliveWatch();
-  flushMissedActive(15);
+  flushMissedActive(1);
   if(!silent){
     const okNote=(window.AirsNative&&AirsNative.notify)||(('Notification' in window)&&Notification.permission==='granted');
     toast(okNote?'已开启后台保活':'已保活，但通知权限没给，可能收不到提醒');
@@ -7623,7 +7628,7 @@ function onBackToForeground(){
   if(S.settings.keepAlive){
     requestWakeLock(); startKeepAliveAudio(); startKeepAliveWorker(); startKeepAliveWatch(); nativeKeepAlive(true);
   }
-  flushMissedActive(15);
+  flushMissedActive(1);
 }
 document.addEventListener('visibilitychange',()=>{
   if(document.visibilityState==='visible') onBackToForeground();
@@ -10117,7 +10122,8 @@ function boot(){
   if(clockTimer) clearInterval(clockTimer);
   clockTimer=setInterval(tickClock,10000);
   if(!S.actNext) scheduleActive();
-  else flushMissedActive(10);
+  else if(Date.now()-(S.actNext||0)>BACKFILL_GRACE) scheduleActive();
+  else flushMissedActive(1);
   loadFontAsset();
   if(currentApp==='chat') renderChat();
   if(currentApp==='style') syncStyle();
