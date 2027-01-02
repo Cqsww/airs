@@ -3072,7 +3072,9 @@ function trimSnapshot(keep){
     });
     const ac=(S.chats||[]).find(c=>c.id===S.activeChat)||(S.chats||[])[0];
     o.messages=(ac&&ac.msgs)?ac.msgs.slice(-keep):[];
-    o.stickers=(S.stickers||[]).map(t=>t&&t.key?{id:t.id,key:t.key}:{id:t&&t.id,key:t&&t.key,src:''});
+    /* 只有 key 的贴纸图在数据库里，留着 key 就行；只有 src 的（数据库没写进去）
+       必须把 src 原样留着，抹成空串就是「表情包全变空白」的根 */
+    o.stickers=(S.stickers||[]).map(t=>t&&t.key?{id:t.id,key:t.key,src:(t&&t.src)||''}:{id:t&&t.id,key:'',src:(t&&t.src)||''});
     return JSON.stringify(o);
   }catch(e){ return ''; }
 }
@@ -3286,8 +3288,10 @@ async function reconcileStore(){
     adoptState(rec.json,dbTs,'');
     return;
   }
-  /* 2. 数据库那份更新（或明显比本地快照完整），且有真实内容：以数据库为准 */
-  if((dbTs>localTs+1500 || rec.json.length>(String(localRaw||'').length*3+1024)) && hasRealData(dbD)){
+  /* 2. 数据库那份确实更新（或明显比本地完整，且不旧于本地），且有真实内容：以数据库为准
+     加时间戳门槛：数据库里要是躺着一份比本地还旧的存档，就别拿它覆盖当前数据——
+     那正是「一进站就自己刷一下、刚导入的字体和表情包回到默认」的原因 */
+  if((dbTs>localTs+1500 || (rec.json.length>(String(localRaw||'').length*3+1024) && dbTs>=localTs-1500)) && hasRealData(dbD)){
     adoptState(rec.json,dbTs,'');
     return;
   }
@@ -3328,10 +3332,48 @@ async function storageBoot(){
   /* 通知点进来带着 ?chat=&mid=：等存档就位后直达那条消息 */
   setTimeout(function(){ try{ airsDeepLink(); }catch(e){} },240);
 }
+/* 存档里可能缺「后来才加的东西」（导入的字体、贴纸、emoji）：
+   对账替换前把现在这份里的这些资产并回去，别让一次自动同步把它们变回默认/空白 */
+function mergeAdopt(next,cur){
+  if(!next) return cur;
+  try{
+    const ns=next.settings=next.settings||{}, cs=(cur&&cur.settings)||{};
+    ['fontFile','fontFileFamily','fontFamily','fontUrl'].forEach(function(k){
+      const v=cs[k];
+      if(v!==undefined&&v!==null&&v!==''&&(ns[k]===undefined||ns[k]===null||ns[k]==='')) ns[k]=v;
+    });
+    /* 贴纸按 id 合并：存档里没有的从现有补上（图还在本地数据库里，key 还在就能显示） */
+    const nsStk=Array.isArray(next.stickers)?next.stickers:[];
+    const csStk=Array.isArray(cur&&cur.stickers)?cur.stickers:[];
+    if(csStk.length){
+      const has=new Set(nsStk.map(function(t){ return t&&t.id; }));
+      csStk.forEach(function(t){ if(t&&t.id&&!has.has(t.id)) nsStk.push(t); });
+      next.stickers=nsStk;
+    }
+    if((!Array.isArray(next.emoji)||!next.emoji.length)&&Array.isArray(cur&&cur.emoji)&&cur.emoji.length){
+      next.emoji=cur.emoji.slice();
+    }
+    /* 消息也补：存档比手里这份旧时，把本地有、存档没有的那些按 id 补回去 */
+    try{
+      const map={};
+      (next.chats||[]).forEach(function(c){ if(c&&c.id) map[c.id]=c; });
+      (cur&&cur.chats||[]).forEach(function(c){
+        if(!c||!c.id) return;
+        const t=map[c.id]; if(!t) return;
+        const have=new Set((t.msgs||[]).map(function(m){ return m&&m.id; }));
+        let add=0;
+        (c.msgs||[]).forEach(function(m){ if(m&&m.id&&!have.has(m.id)){ t.msgs.push(m); add++; } });
+        if(add) t.msgs.sort(function(a,b){ return (a.ts||0)-(b.ts||0); });
+      });
+    }catch(e){}
+  }catch(e){}
+  return next;
+}
 function adoptState(json,ts,msg){
   let next=null;
   try{ next=load(json); }catch(e){ next=null; }
   if(!next) return;
+  try{ next=mergeAdopt(next,S); }catch(e){}
   S=next;
   try{
     localStorage.setItem(KEY,(json.length>LS_SOFT_LIMIT?(trimSnapshot()||json):json));
@@ -4744,6 +4786,18 @@ function pushMsg(m){
     setTimeout(()=>{ openCheckin(m); },420);
   }
   if(S.messages.length>6000) S.messages=S.messages.slice(-6000);
+  /* 只带了 key 的表情/图片/视频：把图从数据库读回来补进这条消息本身，
+     这样面板和聊天气泡都不用再依赖数据库，数据库被清也不会是一条空白 */
+  if(m.key&&!m.src&&(m.kind==='sticker'||m.kind==='img'||m.kind==='video')){
+    try{
+      idb.get(m.key).then(function(d){
+        if(!d||d.length>INLINE_SRC_MAX) return;
+        m.src=d;
+        try{ save(); }catch(e){}
+        try{ if(currentApp==='chat') refreshMsgNode(m.id); }catch(e){}
+      }).catch(function(){});
+    }catch(e){}
+  }
   save();
   if(currentApp==='chat'){
     const fg=(document.visibilityState==='visible');
@@ -5542,6 +5596,9 @@ async function sendVideo(dataUrl){
   sendMedia({kind:'video',key});
 }
 function stkList(){ return Array.isArray(S.stickers)?S.stickers:[]; }
+/* 小图（绝大多数表情包）同时留 key 和 src：数据库被清也照样显示；
+   太大的图只留 key，免得整包存档被几张巨图撑到几百 MB */
+const INLINE_SRC_MAX=1200000;
 const STK_MAX=1000;
 function stkKey(id){ return 'stk_'+id; }
 async function stkPut(id,src){ try{ await idb.set(stkKey(id),src); return true; }catch(e){ return false; } }
@@ -5557,16 +5614,22 @@ async function hydrateStkPanel(){
     try{ const d=await idb.get(img.dataset.key); if(d) img.src=d; }catch(e){}
   });
 }
+/* 老数据里的贴纸只有 key（图在 IndexedDB）：把图读回来补进 src，
+   这样面板和已经发出去的消息都不再依赖数据库；src 一律保留，不再删 */
 async function migrateStickers(){
   let changed=false;
   for(const t of stkList()){
     if(!t||!t.id) continue;
+    if(!t.src && t.key){
+      try{ const d=await idb.get(t.key); if(d&&d.length<=INLINE_SRC_MAX){ t.src=d; changed=true; } }catch(e){}
+      continue;
+    }
     if(t.src && !t.key){
       const key=stkKey(t.id);
-      if(await stkPut(t.id,t.src)){ t.key=key; delete t.src; changed=true; }
+      if(await stkPut(t.id,t.src)){ t.key=key; changed=true; }
     }
   }
-  if(changed){ try{ save(); }catch(e){} }
+  if(changed){ try{ saveNow(); }catch(e){} }
 }
 function emoList(){ if(!Array.isArray(S.emoji)||!S.emoji.length){ S.emoji=MEDIA_EMO.slice(); } return S.emoji; }
 let emoTab='emoji', emoEditing=false;
@@ -5736,7 +5799,9 @@ async function addStickerFiles(files){
     if(!okIdb && src.length>900*1024){
       finalSrc=await shrinkDataUrl(src,900,0.8)||src;
     }
-    S.stickers.push(okIdb?{id,key:stkKey(id)}:{id,src:finalSrc});
+    /* 图和 key 都留着：数据库那份要是被系统清掉，还能靠 state 里的 src 显示，不会变空白 */
+    const keepSrc=(!okIdb)||finalSrc.length<=INLINE_SRC_MAX;
+    S.stickers.push({id:id,key:okIdb?stkKey(id):'',src:keepSrc?finalSrc:''});
     try{ save(); added++; }catch(e){ S.stickers.pop(); full++; }
   }
   paintEmoPanel();
@@ -7268,9 +7333,14 @@ function notify(m){
      停在聊天列表、别的应用里、切后台、锁屏，一律照推系统通知 */
   const staring=(document.visibilityState==='visible' && document.hasFocus() && currentApp==='chat' && chatPageVisible());
   if(staring) return;
-  /* APK：走系统通知栏（WebView 没有 Notification 接口） */
-  if(window.AirsNative&&typeof AirsNative.notify==='function'){
-    try{ AirsNative.notify(title,body); return; }catch(e){}
+  /* APK：走系统通知栏（WebView 没有 Notification 接口）
+     带上会话和消息 id，点通知能直接落到那条消息上 */
+  if(window.AirsNative&&(typeof AirsNative.notifyTo==='function'||typeof AirsNative.notify==='function')){
+    try{
+      if(typeof AirsNative.notifyTo==='function') AirsNative.notifyTo(title,body,(m&&m.cid)||S.activeChat||'',(m&&m.id)||'');
+      else AirsNative.notify(title,body);
+      return;
+    }catch(e){}
   }
   /* 每个会话一个通知位：新消息顶掉旧的那条并重新提醒，不会因为同一个 tag 把通知"吃掉" */
   const tag='airs-'+(m&&m.cid?m.cid:(S.activeChat||'main'));
@@ -8767,6 +8837,14 @@ $('#fileJson').addEventListener('change',e=>{
             leno:Array.isArray(d.leno)?d.leno:[],
             presets:Array.isArray(d.presets)?d.presets:[]
           };
+          /* 备份里没带字体（assets.font 空）就别把已导入的字体换回默认 */
+          if(!fontData){
+            const cs=S.settings||{};
+            if(cs.fontFile&&!next.settings.fontFile) next.settings.fontFile=cs.fontFile;
+            if(cs.fontFileFamily&&!next.settings.fontFileFamily) next.settings.fontFileFamily=cs.fontFileFamily;
+            if(cs.fontFamily&&!next.settings.fontFamily) next.settings.fontFamily=cs.fontFamily;
+            if(cs.fontUrl&&!next.settings.fontUrl) next.settings.fontUrl=cs.fontUrl;
+          }
           const keepBuiltin=((S.presets||[]).filter(p=>p&&p.builtin));
           next.presets=next.presets.filter(p=>!(p&&p.builtin));
           keepBuiltin.forEach(b=>{ if(!next.presets.some(p=>p.id===b.id)) next.presets.push(b); });
@@ -8777,6 +8855,9 @@ $('#fileJson').addEventListener('change',e=>{
               next.stickers.push(ok?{id:t.id,key:stkKey(t.id)}:{id:t.id,src:t.src});
             } else if(t.key){ next.stickers.push({id:t.id,key:t.key}); }
           }
+          /* 备份里没有表情包 / emoji 的：沿用现在这份，不要导入完变成空白 */
+          if(!Array.isArray(d.stickers)||!d.stickers.length) next.stickers=(S.stickers||[]).slice();
+          if(!Array.isArray(d.emoji)||!d.emoji.length) next.emoji=(S.emoji||[]).slice();
           /* 老备份只有 messages 没有 chats：补一个主聊天，别让导入后一片空白 */
           if(!next.chats.length){
             next.chats=[{id:'ch_main',name:next.settings.partnerName||'梦角',avatar:next.settings.partnerAvatar||'',
